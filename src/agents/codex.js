@@ -77,11 +77,11 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
       ...c(`mcp_servers.${MEMORY_SERVER}.default_tools_approval_mode`, '"approve"'),
     ] : []),
     // Each project has its own memory in the app: Codex's own memories would carry things from one project to another.
-    ...c('memories.generate_memories', 'false'),
-    ...c('memories.use_memories', 'false'),
+    // Not --no-read-memories: Codex refuses that flag when it continues a thread.
+    ...c('features.memories', 'false'),
     ...c('history.persistence', '"none"'),
     ...(model ? ['--model', model] : []),
-    ...(effort ? c('model_reasoning_effort', toml(effort)) : []),
+    ...(effort ? ['--effort', effort] : []), // needs Codex 0.180
     ...(resumeId ? ['resume', resumeId] : []),
     '-',
   ];

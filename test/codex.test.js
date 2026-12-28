@@ -196,12 +196,11 @@ test('a ChatGPT run uses the shared memory, records its work and starts Codex as
   assert.equal(start.apiKeyInEnv, false);
   const c = start.config;
   assert.equal(c.approval_policy, 'never');
-  assert.equal(c.model_reasoning_effort, 'high');
+  assert.equal(start.effort, 'high');
   assert.match(c['mcp_servers.agent_memory.url'], /^http:\/\/127\.0\.0\.1:\d+\//);
   assert.equal(c['mcp_servers.agent_memory.default_tools_approval_mode'], 'approve');
   assert.equal(c['features.tool_search_always_defer_mcp_tools'], undefined);
-  assert.equal(c['memories.generate_memories'], false);
-  assert.equal(c['memories.use_memories'], false);
+  assert.equal(c['features.memories'], false);
   assert.equal(c['history.persistence'], 'none');
   assert.equal(c['features.apps'], false);
   assert.equal(c.cli_auth_credentials_store, 'file');
@@ -265,7 +264,7 @@ test('the chosen model and reasoning level are used when the ChatGPT plan offers
   assert.equal(first.status, 'success', first.error);
   let start = execStarts().at(-1);
   assert.equal(start.model, 'gpt-5.5');
-  assert.equal(start.config.model_reasoning_effort, 'xhigh');
+  assert.equal(start.effort, 'xhigh');
   assert.equal(first.model, 'gpt-5.5');
   assert.equal(first.effort, 'xhigh');
 
@@ -277,7 +276,7 @@ test('the chosen model and reasoning level are used when the ChatGPT plan offers
   assert.equal(second.session_mode, 'fresh');
   start = execStarts().at(-1);
   assert.equal(start.model, 'gpt-5.5');
-  assert.equal(start.config.model_reasoning_effort, undefined);
+  assert.equal(start.effort, null);
   assert.ok(second.logs.some((l) => l.type === 'warning' && /GPT-5\.5 has no "ultra" reasoning level, so its default \(medium\) is used/.test(l.content)));
 
   // A model the plan does not offer (any more): Codex's default model.
@@ -286,7 +285,7 @@ test('the chosen model and reasoning level are used when the ChatGPT plan offers
   assert.equal(third.status, 'success', third.error);
   start = execStarts().at(-1);
   assert.equal(start.model, 'gpt-5.6-sol');
-  assert.equal(start.config.model_reasoning_effort, 'ultra', 'the default model has "ultra"');
+  assert.equal(start.effort, 'ultra', 'the default model has "ultra"');
   assert.equal(third.model, 'gpt-5.6-sol');
   assert.equal((await runAndWait(project.id)).session_id, third.session_id);
   assert.ok(third.logs.some((l) => l.type === 'warning' && /does not offer the model "gpt-imaginary"/.test(l.content)));
