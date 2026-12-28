@@ -62,7 +62,7 @@ import { releaseWaitingForAgent, swapHomeIfIdle } from './runner.js';
 import { idleFacts, idleProjects } from './idle.js';
 import { startKeepGoing, sweepSoon as keepGoingSoon, keepGoingOff, KEEP_GOING_NOTES } from './keepGoing.js';
 import {
-  listConversations, setConversationOrder, conversationRuns, conversationTitle, getConversation, updateConversation, setConversationDeleted,
+  listConversations, allConversations, setConversationOrder, conversationRuns, conversationTitle, getConversation, updateConversation, setConversationDeleted,
 } from './conversations.js';
 import { startScheduler, refreshSchedule, removeSchedule, previewSchedule, nextRunFor, describeSchedule, scheduleToCron } from './scheduler.js';
 import { isGitRepo, restoreFolder, restorePointAvailable, removeRestorePoints, listFiles } from './restorePoints.js';
@@ -1127,6 +1127,9 @@ app.get('/api/sidebar-conversations', wrap((req) => {
   return Object.fromEntries(listProjects().filter((p) => wanted.has(p.id)).map((p) => [p.id, listConversations(p.id, activeConversationId(p.id))]));
 }));
 
+/** The chats of all projects, the last active one first: the list on the start page (public/js/chatList.js). */
+app.get('/api/chats', wrap(() => ({ chats: allConversations(activeConversationId) })));
+
 /** A title of the owner's own (empty: automatic again), and whether the chat is pinned. */
 app.put('/api/projects/:id/conversations/:cid', wrap((req) => {
   const p = requireProject(req.params.id);
@@ -1180,15 +1183,18 @@ const changeChats = (change) => wrap((req) => {
   const done = [];
   const failed = [];
   let current = false;
-  for (const chat of chats) {
-    const which = { project_id: Number(chat?.project_id), id: Number(chat?.id) };
-    try {
-      if (change(which.project_id, which.id).current) current = true;
-      done.push(which);
-    } catch (err) {
-      failed.push({ ...which, error: redact(err.message) });
+  // Saved together: one save for each of 800 chats took seconds.
+  transaction(() => {
+    for (const chat of chats) {
+      const which = { project_id: Number(chat?.project_id), id: Number(chat?.id) };
+      try {
+        if (change(which.project_id, which.id).current) current = true;
+        done.push(which);
+      } catch (err) {
+        failed.push({ ...which, error: redact(err.message) });
+      }
     }
-  }
+  });
   if (current) emit('projects-changed', {});
   if (done.length) emit('sidebar-changed', { by: savedBy(req.body) });
   return { done, failed };

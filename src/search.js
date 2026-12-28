@@ -2,20 +2,12 @@
 import { db } from './db.js';
 import { listProjects } from './projects.js';
 import { conversationTitle, listConversations } from './conversations.js';
+import { foldSearchText } from '../public/js/foldText.js';
 
 export const SEARCH_GROUP_LIMIT = 20;
 export const SEARCH_QUERY_LIMIT = 200;
 
 const emptyResult = () => ({ projects: [], chats: [], messages: [] });
-
-/** One folding for queries and stored text: Turkish i variants together, and accents ignored. */
-export function foldSearchText(value) {
-  return String(value ?? '')
-    .toLowerCase()
-    .replace(/ı/g, 'i')
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '');
-}
 
 function searchWords(query) {
   if (typeof query !== 'string') return null;

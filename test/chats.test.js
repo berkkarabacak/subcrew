@@ -18,14 +18,15 @@ process.env.FAKE_KIMI_STATE = tmp;
 process.env.RUNNER_KIMI_COMMAND = JSON.stringify([process.execPath, fileURLToPath(new URL('./fixtures/fake-kimi.mjs', import.meta.url))]);
 process.env.RUNNER_KIMI_QUIET_MS = '800';
 
-const { db, now } = await import('../src/db.js');
+const { db, now, transaction } = await import('../src/db.js');
 const { createProject, getProject, setProjectFields } = await import('../src/projects.js');
 const { ensureStandardEntries } = await import('../src/memory.js');
 const {
   conversationTitle, cleanConversationTitle, getConversation, updateConversation, setConversationDeleted,
-  listConversations, recentConversations, setConversationOrder, MAX_CONVERSATION_TITLE,
+  listConversations, allConversations, recentConversations, setConversationOrder, MAX_CONVERSATION_TITLE,
 } = await import('../src/conversations.js');
 const { startRun, stopAllRuns, activeRunId, queueMessage, clearQueue } = await import('../src/runner.js');
+const { guestAllows, isOpenPath } = await import('../src/auth.js');
 
 const express = (await import('express')).default;
 const { mountMemoryMcp, setServerPort } = await import('../src/mcpHttp.js');
@@ -132,6 +133,55 @@ test('pinned chats come first, each group keeps its dragged order, and ordering 
   assert.equal(restored.pinned, true);
   assert.deepEqual(chatIds(p.id), [two, five, three, one, four]);
   assert.deepEqual(recentConversations(p.id, 2).map((c) => c.id), [five, four], 'recent chats still use recency, not pin order');
+});
+
+test('the start page lists the chats of all projects: the last active first, without the deleted ones', () => {
+  const [one, two] = [make('All chats one'), make('All chats two')];
+  const run = db.prepare(`INSERT INTO runs (project_id, trigger, started_at, ended_at, status, conversation_id, user_message, summary, agent)
+    VALUES (?, 'chat', ?, ?, ?, ?, ?, ?, ?)`);
+  const [asked, named, scheduled, gone] = [conversation(one.id, 'Asked *first*'), conversation(two.id, 'Has a name'), conversation(one.id), conversation(two.id, 'Deleted')];
+  db.prepare("UPDATE runs SET started_at = '2026-01-01T08:00:00.000Z' WHERE id IN (?, ?, ?, ?)").run(asked, named, scheduled, gone);
+  // The chat's newest session says when it was last active, how that ended, and which agent did it.
+  run.run(one.id, '2026-01-02T08:00:00.000Z', '2026-01-02T09:00:00.000Z', 'failed', asked, 'Asked later', null, 'codex');
+  run.run(one.id, '2026-01-03T08:00:00.000Z', null, 'running', scheduled, null, 'This session, I built the page. More.', 'kimi');
+  updateConversation(two.id, named, { title: 'My name', pinned: true });
+  setConversationDeleted(two.id, gone, true);
+
+  const ours = (activeOf) => allConversations(activeOf).filter((c) => [one.id, two.id].includes(c.project_id));
+  const common = { running: false, pinned: false };
+  assert.deepEqual(ours((projectId) => (projectId === one.id ? scheduled : null)), [
+    { ...common, id: scheduled, project_id: one.id, project: 'All chats one', agent: 'kimi', title: 'Built the page', last_active: '2026-01-03T08:00:00.000Z', last_status: 'running', running: true },
+    { ...common, id: asked, project_id: one.id, project: 'All chats one', agent: 'codex', title: 'Asked first', last_active: '2026-01-02T09:00:00.000Z', last_status: 'failed' },
+    { ...common, id: named, project_id: two.id, project: 'All chats two', agent: 'kimi', title: 'My name', last_active: '2026-01-01T08:00:00.000Z', last_status: 'success', pinned: true },
+  ]);
+  setConversationDeleted(two.id, gone, false);
+  assert.ok(ours().some((c) => c.id === gone), 'a chat brought back is listed again');
+  assert.ok(ours().every((c) => c.title === conversationTitle(c.id) && !c.running));
+  // The project that keeps the picture jobs is not one of the owner's.
+  db.prepare("UPDATE projects SET picture_provider = 'openai' WHERE id = ?").run(two.id);
+  assert.ok(ours().every((c) => c.project_id === one.id));
+});
+
+test('a transaction inside another one is undone alone when it fails, and with the outer one when that fails', () => {
+  const p = make('Together');
+  const [one, two, three] = [conversation(p.id, 'One'), conversation(p.id, 'Two'), conversation(p.id, 'Three')];
+  const fail = () => { throw new Error('no'); };
+  transaction(() => {
+    setConversationDeleted(p.id, one, true);
+    assert.throws(() => transaction(() => { setConversationDeleted(p.id, two, true); fail(); }), /no/);
+    setConversationDeleted(p.id, three, true);
+  });
+  assert.deepEqual(chatIds(p.id), [two]);
+  assert.throws(() => transaction(() => { setConversationDeleted(p.id, two, true); fail(); }), /no/);
+  assert.deepEqual(chatIds(p.id), [two], 'nothing of it stays');
+  transaction(() => setConversationDeleted(p.id, two, true));
+  assert.deepEqual(chatIds(p.id), [], 'the next one is saved as usual');
+});
+
+test('the start page\'s chats need a sign-in; a demo guest may look at them and delete none', () => {
+  for (const url of ['/api/chats', '/js/chatList.js', '/chat-list.css']) assert.equal(isOpenPath('GET', url), false, url);
+  assert.equal(guestAllows('GET', '/api/chats'), true);
+  assert.equal(guestAllows('POST', '/api/conversations/delete'), false);
 });
 
 test('a deleted current chat is never continued by the next message or scheduled run', async () => {
@@ -385,6 +435,10 @@ test('the real server renames, pins, soft-deletes and restores chats and refuses
     const running = await call(port, 'POST', `/api/projects/${other.id}/chat`, { message: '[fake:slow] Keep this chat running' });
     assert.equal(running.status, 200, JSON.stringify(running.json));
     assert.equal(running.json.conversationId, foreign);
+    const { chats } = await ok('GET', '/api/chats');
+    assert.deepEqual(chats.filter((c) => c.running).map((c) => [c.id, c.project_id, c.project]), [[foreign, other.id, other.name]]);
+    assert.equal(chats[0].id, foreign, 'the chat that works now is the last active one');
+    assert.deepEqual(chats.map((c) => c.last_active), chats.map((c) => c.last_active).sort().reverse());
     const refused = await call(port, 'DELETE', `/api/projects/${other.id}/conversations/${foreign}`, { page: 'refused-running' });
     assert.equal(refused.status, 409);
     assert.match(refused.json.error, /running now/);

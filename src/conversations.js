@@ -29,23 +29,25 @@ function titleFromSummary(summary) {
   return title ? title[0].toUpperCase() + title.slice(1) : '';
 }
 
-/** The owner's title, or else the first message or the first line of the agent's first summary. */
-export function conversationTitle(conversationId) {
-  const named = db.prepare('SELECT title FROM conversation_meta WHERE conversation_id = ?').get(conversationId);
-  if (named?.title) return named.title;
-  const asked = db
-    .prepare('SELECT user_message FROM runs WHERE conversation_id = ? AND user_message IS NOT NULL ORDER BY id LIMIT 1')
-    .get(conversationId);
-  if (asked) return shorten(plain(asked.user_message.split('\n').find((l) => l.trim()) ?? '') || 'Chat');
-  const summed = db
-    .prepare("SELECT summary FROM runs WHERE conversation_id = ? AND summary IS NOT NULL AND TRIM(summary) != '' ORDER BY id LIMIT 1")
-    .get(conversationId);
-  if (summed) {
-    const title = titleFromSummary(summed.summary);
-    if (title) return shorten(title);
-  }
-  return 'Scheduled session';
+/**
+ * The columns a chat's title is made from (see titleOf). `id`: the chat's number, as SQL. Only the start of the texts:
+ * a title is short, and whole messages and summaries made a list of 1,000 chats slow.
+ */
+const titleColumns = (id) => `
+  (SELECT title FROM conversation_meta WHERE conversation_id = ${id}) AS named,
+  (SELECT substr(user_message, 1, 1000) FROM runs WHERE conversation_id = ${id} AND user_message IS NOT NULL ORDER BY id LIMIT 1) AS asked,
+  (SELECT substr(summary, 1, 1000) FROM runs WHERE conversation_id = ${id} AND summary IS NOT NULL AND TRIM(summary) != '' ORDER BY id LIMIT 1) AS summed`;
+
+function titleOf({ named, asked, summed }) {
+  if (named) return named;
+  if (asked != null) return shorten(plain(asked.split('\n').find((l) => l.trim()) ?? '') || 'Chat');
+  return shorten(titleFromSummary(summed ?? '')) || 'Scheduled session';
 }
+
+const titleQuery = db.prepare(`SELECT ${titleColumns(':id')}`); // kept, not compiled again for every chat
+
+/** The owner's title, or else the first message or the first line of the agent's first summary. */
+export const conversationTitle = (conversationId) => titleOf(titleQuery.get({ id: conversationId }));
 
 /**
  * All conversations of a project that are not deleted: pinned ones first. Within each group the owner's dragged order
@@ -78,6 +80,36 @@ export function listConversations(projectId, activeConversationId = null) {
     pinned: Boolean(c.pinned_at),
     pinned_at: c.pinned_at ?? null,
   }));
+}
+
+/**
+ * The chats of all projects that are not deleted, the last active one first: the start page's list. One query for
+ * all of them, titles too. `activeOf(projectId)`: the chat its project works on now.
+ */
+export function allConversations(activeOf = () => null) {
+  return db
+    .prepare(
+      `SELECT c.id, r.project_id, p.name AS project, COALESCE(r.agent, p.agent) AS agent,
+              COALESCE(r.ended_at, r.started_at) AS last_active, r.status AS last_status, m.pinned_at, ${titleColumns('c.id')}
+       FROM (SELECT conversation_id AS id, MAX(id) AS last_run FROM runs WHERE conversation_id IS NOT NULL GROUP BY conversation_id) c
+       JOIN runs r ON r.id = c.last_run
+       JOIN projects p ON p.id = r.project_id
+       LEFT JOIN conversation_meta m ON m.conversation_id = c.id
+       WHERE p.picture_provider IS NULL AND m.deleted_at IS NULL
+       ORDER BY last_active DESC, c.last_run DESC`
+    )
+    .all()
+    .map((c) => ({
+      id: c.id,
+      project_id: c.project_id,
+      project: c.project,
+      agent: c.agent,
+      title: titleOf(c),
+      last_active: c.last_active,
+      last_status: c.last_status,
+      running: c.id === activeOf(c.project_id),
+      pinned: Boolean(c.pinned_at),
+    }));
 }
 
 /** A conversation of this project, including one that is deleted; null for another project's or an unknown number. */

@@ -708,6 +708,8 @@ async function sidebarSave(fn) {
     return await fn();
   } finally {
     sidebar.saving--;
+    // The start page lists the chats as well, and nothing else tells it about this page's own changes.
+    if (state.route?.name === 'home') refreshCurrent();
   }
 }
 
@@ -1020,8 +1022,8 @@ async function deleteChat(p, c) {
   if (yes) await removeChats([{ projectId: p.id, id: c.id, title: c.title }]);
 }
 
-async function deleteSelectedChats() {
-  const chats = selectedChats();
+/** Asks, then deletes these chats, [{ projectId, id, title, pinned }], and offers Undo. The start page's list uses it too. */
+async function deleteChats(chats) {
   if (!chats.length) return;
   const pinned = chats.filter((c) => c.pinned).length;
   const yes = await confirmModal(
@@ -1055,7 +1057,8 @@ async function removeChats(chats) {
   const { done: deleted, failed } = result;
   const gone = new Set(deleted.map((c) => c.id));
   for (const id of new Set(deleted.map((c) => c.projectId))) {
-    sidebar.conversations.set(id, (sidebar.conversations.get(id) ?? []).filter((c) => !gone.has(c.id)));
+    const loaded = sidebar.conversations.get(id); // not for a folded-up project: the start page lists its chats too
+    if (loaded) sidebar.conversations.set(id, loaded.filter((c) => !gone.has(c.id)));
   }
   pruneSelection();
   if (sidebar.selection && !sidebar.selection.ids.size) sidebar.selection = null;
@@ -1078,8 +1081,8 @@ async function undoDeletedChats(chats) {
   if (!result) return;
   const { done, failed } = result;
   const restored = done.length;
+  refreshCurrent(); // first: the start page then loads once for this, the event and the save together
   await refreshSidebar().catch(() => {});
-  refreshCurrent();
   const r = state.route;
   // The chat that was open when it was deleted opens again, unless the owner went somewhere else meanwhile.
   const back = chats.find((c) => c.reopen && r?.name === 'project' && r.id === c.projectId && r.tab === 'chat' && r.chat === 'new');
@@ -1221,7 +1224,7 @@ function renderSelectionBar() {
     </div>`;
   $('[data-selection-action="move"]', bar)?.addEventListener('click', (e) => selectionMoveMenu(e.currentTarget));
   $('[data-selection-action="all"]', bar)?.addEventListener('click', () => selectChatsOf(state.projects));
-  $('[data-selection-action="delete"]', bar).addEventListener('click', () => s.kind === 'chats' ? deleteSelectedChats() : deleteSelectedProjects());
+  $('[data-selection-action="delete"]', bar).addEventListener('click', () => s.kind === 'chats' ? deleteChats(selectedChats()) : deleteSelectedProjects());
   $('[data-selection-action="cancel"]', bar).addEventListener('click', () => cancelSelection(true));
   if (focused) $(`[data-selection-action="${focused}"]`, bar)?.focus({ preventScroll: true });
 }
@@ -2957,8 +2960,10 @@ function onServerEvent(ev) {
     creditsAt = 0;
     refreshCurrent();
   } else if (ev.type === 'sidebar-changed') {
-    // Another page changed the order; this page already shows its own changes.
-    if (ev.data?.by !== PAGE_ID) refreshSidebarSoon();
+    // Another page changed the order or the chats; this page already shows its own changes (see sidebarSave).
+    if (ev.data?.by === PAGE_ID) return;
+    if (state.route?.name === 'home') refreshCurrent();
+    else refreshSidebarSoon();
   } else if (ev.type === 'memory-changed' && state.route && currentProjectTab(state.route) === 'memory' && !state.editing) {
     loadMemory().then((loaded) => { if (loaded && !state.editing) renderMemorySection(); }).catch(() => {});
   }
