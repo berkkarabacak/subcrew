@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkUpdates, applyUpdate } from '../scripts/agent-updates.mjs';
+import { checkUpdates, applyUpdate, serverState } from '../scripts/agent-updates.mjs';
 
 const sdk = '@anthropic-ai/claude-agent-sdk';
 const kimi = 'https://code.kimi.com/kimi-code';
@@ -264,3 +264,13 @@ for (const [file, change] of [
     } }), /Unexpected package|did not lock/);
   });
 }
+
+test('on the server, Kimi first sight survives runs and a failed version is not taken again', async t => {
+  const f = fixture(t, { Kimi: '2.10.0', 'Claude Agent SDK': '0.3.331' });
+  const look = (hours, failed) => f.check({ now: now + hours * 3_600_000,
+    ...serverState(f.root, failed, now + hours * 3_600_000) });
+  assert.equal((await look(0)).target.id, 'claude-sdk');
+  assert.equal((await look(6)).target.id, 'kimi');
+  assert.equal((await look(6, 'abc.log kimi-2.10.0.log')).target.id, 'claude-sdk');
+  assert.equal((await look(6, 'kimi-2.9.0.log')).target.id, 'kimi');
+});

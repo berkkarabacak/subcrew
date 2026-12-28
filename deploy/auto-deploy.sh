@@ -8,6 +8,9 @@
 #       Updates /opt/agent-runner to that commit, which must be on GitHub's main branch and newer than the version
 #       running now. It runs deploy/run.sh and
 #       deploy/smoke-test.sh. If those fail, the version before is put back.
+#   agent-runner-deploy local <commit>
+#       The same for a commit that deploy/release.sh made and tested on this server: GitHub's main with newer agent
+#       programs. Only for root: GitHub's key cannot ask for it.
 #   agent-runner-deploy status          the version running now and the last updates
 #   deploy/auto-deploy.sh uninstall     nothing updates by itself any more (removes the user, its key and the copy)
 # The log of the updates: /var/log/agent-runner-deploy.log
@@ -84,8 +87,9 @@ status_it() {
   tail -n 8 "$LOG" 2>/dev/null || true
 }
 
+# update_to COMMIT [local]
 update_to() {
-  local commit="$1" before=""
+  local commit="$1" from="${2:-main}" before=""
   [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "Usage: agent-runner-deploy <commit id, 40 characters> | status"
   [ -d "$APP_DIR/.git" ] || fail "$APP_DIR is not a copy of the code (deploy/HANDOVER.md, section 4)."
   install -d -m 755 "$STATE"
@@ -94,8 +98,14 @@ update_to() {
   flock 9
   note "update to $(short "$commit") asked for"
   git -C "$APP_DIR" fetch --quiet origin main
-  git -C "$APP_DIR" merge-base --is-ancestor "$commit" origin/main 2>/dev/null || fail "$(short "$commit") is not on GitHub's main branch."
   before="$(cat "$STATE/deployed" 2>/dev/null || true)"
+  if [ "$from" = local ]; then
+    # Never back to an older main than the one that runs.
+    git -C "$APP_DIR" merge-base --is-ancestor "$(git -C "$APP_DIR" merge-base "${before:-HEAD}" origin/main)" "$commit" 2>/dev/null ||
+      fail "$(short "$commit") is not a newer version of what runs."
+  else
+    git -C "$APP_DIR" merge-base --is-ancestor "$commit" origin/main 2>/dev/null || fail "$(short "$commit") is not on GitHub's main branch."
+  fi
   if [ -n "$before" ] && git -C "$APP_DIR" merge-base --is-ancestor "$commit" "$before" 2>/dev/null; then
     echo "Up to date: $(short "$before") runs, and it already contains $(short "$commit")."
     return 0
@@ -128,5 +138,6 @@ case "${1:-}" in
   install) install_it "${2:-}" ;;
   uninstall) uninstall_it ;;
   status) status_it ;;
+  local) update_to "${2:-}" local ;;
   *) update_to "${1:-}" ;;
 esac
