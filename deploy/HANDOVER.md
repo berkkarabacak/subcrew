@@ -255,6 +255,7 @@ Since the end of December 2026 GitHub Actions is not used, so this server tests 
   `.github/agent-cli-checks.mjs` in throwaway containers (at most 4 CPUs and 3 GB, last in line for the CPU), and
   calls `agent-runner-deploy` only when everything passed. Test files that failed get one second try, one at a time;
   the result names them.
+- `install` also refreshes `/usr/local/sbin/agent-runner-deploy`: run it again after `deploy/auto-deploy.sh` changed.
 - What failed is not tried again by itself. `status` says so and names the log in `/var/lib/agent-runner-release/failed`.
 - **Not tested here:** Windows, ARM64, HTTPS with `deploy/https.sh`, `shellcheck` and the Flow helper's Chromium test.
   Run `npm test` on a Windows computer before merging.

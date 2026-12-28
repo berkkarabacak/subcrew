@@ -262,6 +262,8 @@ listed() { sed 's/^/  /' | grep . || echo "  none"; }
 install_it() {
   command -v systemctl >/dev/null 2>&1 || fail "This needs systemd."
   command -v agent-runner-deploy >/dev/null 2>&1 || fail "Set up deploy/auto-deploy.sh first (deploy/HANDOVER.md, section 7)."
+  # The installed copy may be older and not know "local", which the agent updates need.
+  install -m 755 -o root -g root "$APP_DIR/deploy/auto-deploy.sh" "$(command -v agent-runner-deploy)"
   cat >"/etc/systemd/system/$UNIT.service" <<EOF
 [Unit]
 Description=Subcrew: test and release what is new
