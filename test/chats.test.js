@@ -359,7 +359,29 @@ test('the real server renames, pins, soft-deletes and restores chats and refuses
     assert.equal(currentProject.conversation_id, newer.json.conversationId, 'restoring an older chat never displaces a newer run');
     assert.equal(getConversation(p.id, first).deleted, false, 'the older chat itself still comes back');
 
+    // Many at once: what cannot be deleted is named, and does not stop the others.
+    const third = conversation(p.id, 'Third question');
+    assert.equal((await call(port, 'POST', '/api/conversations/delete', { chats: [] })).status, 400);
+    assert.equal((await call(port, 'POST', '/api/conversations/delete', {})).status, 400);
     setProjectFields(other.id, { conversation_id: foreign });
+    queueMessage(other.id, 'Waiting for the current chat');
+    const wanted = [[p.id, second], [p.id, third], [other.id, foreign], [p.id, foreign], [p.id, 999999], [999999, second]]
+      .map(([project_id, id]) => ({ project_id, id }));
+    const many = await ok('POST', '/api/conversations/delete', { chats: [...wanted, null], page: 'delete-many' });
+    await stream.waitFor('sidebar-changed', 'delete-many');
+    assert.deepEqual(many.done, wanted.slice(0, 2));
+    assert.equal(many.failed.length, 5);
+    assert.match(many.failed[0].error, /current chat.*queue/);
+    assert.match(many.failed[1].error, /not found/, 'a chat of another project is not deleted');
+    for (const id of [second, third]) assert.equal(getConversation(p.id, id).deleted, true);
+    assert.equal(getConversation(other.id, foreign).deleted, false);
+    assert.equal(stream.events.filter((ev) => ev.data?.by === 'delete-many').length, 1, 'other pages are told once, not once per chat');
+    const back = await ok('POST', '/api/conversations/restore', { chats: many.done, page: 'restore-many' });
+    await stream.waitFor('sidebar-changed', 'restore-many');
+    assert.deepEqual(back, { done: many.done, failed: [] });
+    for (const id of [second, third]) assert.equal(getConversation(p.id, id).deleted, false);
+    clearQueue(other.id);
+
     const running = await call(port, 'POST', `/api/projects/${other.id}/chat`, { message: '[fake:slow] Keep this chat running' });
     assert.equal(running.status, 200, JSON.stringify(running.json));
     assert.equal(running.json.conversationId, foreign);

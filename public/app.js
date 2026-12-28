@@ -333,7 +333,8 @@ const sidebar = {
   drawnFolders: [],
   drawnLists: new Map(),
   drawnChats: new Map(),
-  selection: null, // { kind: 'chats' | 'projects', ids: Set, anchor: { list, id } | null }
+  // { kind: 'chats' | 'projects', ids: Set, anchor: { list, id } | null, stay: it stays open with nothing chosen }
+  selection: null,
   redraw: false, // new data came while an item was dragged or a menu was open: drawn once that is over
   moves: 0, // the owner's moves so far, and the ones still being saved: data loaded meanwhile may be older
   saving: 0,
@@ -485,7 +486,7 @@ function pruneSelection() {
       if (!projects.has(projectId) || !(sidebar.conversations.get(projectId) ?? []).some((c) => c.id === id)) s.ids.delete(key);
     }
   }
-  if (!s.ids.size) sidebar.selection = null;
+  if (!s.ids.size && !s.stay) sidebar.selection = null;
 }
 
 function selectedChats() {
@@ -494,7 +495,7 @@ function selectedChats() {
   const chosen = [];
   for (const p of state.projects) {
     for (const c of sidebar.conversations.get(p.id) ?? []) {
-      if (s.ids.has(selectionKey('chats', p.id, c.id))) chosen.push({ projectId: p.id, id: c.id, title: c.title });
+      if (s.ids.has(selectionKey('chats', p.id, c.id))) chosen.push({ projectId: p.id, id: c.id, title: c.title, pinned: c.pinned });
     }
   }
   return chosen;
@@ -516,6 +517,8 @@ function drawnSelectionIds(kind, list) {
 }
 
 function toggleSelected(kind, item, shift = false) {
+  // While chats are chosen, a project stands for all of its chats: it is never itself chosen for deletion.
+  if (kind === 'projects' && sidebar.selection?.kind === 'chats') return selectChatsOf([item]);
   if (sidebar.selection?.kind !== kind) sidebar.selection = { kind, ids: new Set(), anchor: null };
   const s = sidebar.selection;
   const key = selectionKey(kind, item.projectId, item.id);
@@ -531,9 +534,32 @@ function toggleSelected(kind, item, shift = false) {
     else s.ids.add(key);
     s.anchor = { list: item.list, id: item.id };
   }
-  if (!s.ids.size) sidebar.selection = null;
+  if (!s.ids.size && !s.stay) sidebar.selection = null;
   renderSidebar();
 }
+
+/** Chooses every chat of these projects, or none of them when all were chosen. Folded-up projects count too. */
+async function selectChatsOf(projects) {
+  const s = sidebar.selection;
+  const chats = await attempt(() => api('GET', `/api/sidebar-conversations?projects=${projects.map((p) => p.id).join(',')}`));
+  if (!chats || sidebar.selection !== s) return;
+  for (const [id, list] of Object.entries(chats)) sidebar.conversations.set(Number(id), list);
+  const keys = Object.entries(chats).flatMap(([id, list]) => list.map((c) => selectionKey('chats', id, c.id)));
+  if (!keys.length) toast('There are no chats here.');
+  const all = keys.every((key) => s.ids.has(key));
+  for (const key of keys) {
+    if (all) s.ids.delete(key);
+    else s.ids.add(key);
+  }
+  renderSidebar();
+}
+
+$('#select-chats').addEventListener('click', () => {
+  if (sidebar.selection) return cancelSelection(true);
+  sidebar.selection = { kind: 'chats', ids: new Set(), anchor: null, stay: true };
+  renderSidebar();
+  $('[data-selection-action="all"]')?.focus({ preventScroll: true });
+});
 
 function startSelection(kind, item) {
   sidebar.selection = null;
@@ -547,8 +573,8 @@ function cancelSelection(focus = false) {
   const kind = sidebar.selection?.kind;
   sidebar.selection = null;
   renderSidebar();
-  if (focus && anchor) {
-    const target = kind === 'chats' ? $(`[data-chat-link="${anchor.id}"]`) : $(`.side-project[data-project="${anchor.id}"] .side-project-name`);
+  if (focus) {
+    const target = !anchor ? $('#select-chats') : kind === 'chats' ? $(`[data-chat-link="${anchor.id}"]`) : $(`.side-project[data-project="${anchor.id}"] .side-project-name`);
     target?.focus({ preventScroll: true });
   }
 }
@@ -997,53 +1023,61 @@ async function deleteChat(p, c) {
 async function deleteSelectedChats() {
   const chats = selectedChats();
   if (!chats.length) return;
+  const pinned = chats.filter((c) => c.pinned).length;
   const yes = await confirmModal(
     `Delete ${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}?`,
-    'The chats are removed from the list. The project files and notes stay. You can bring them back with Undo.',
-    'Delete chats'
+    `${pinned ? `<b>${pinned} of them ${pinned === 1 ? 'is' : 'are'} pinned.</b> ` : ''}The chats are removed from the list. The project files and notes stay. The next message in a project then starts a new chat.<br/><br/>Undo brings them all back for 10 seconds. After that, open a chat from its project's Runs history to bring it back.`,
+    chats.length === 1 ? 'Delete chat' : `Delete ${chats.length} chats`
   );
   if (yes) await removeChats(chats);
 }
 
+/** Deletes or restores these chats in one request: { done, failed (each with its error) }, or null when it did not work. */
+async function changeChats(action, chats) {
+  const result = await attempt(() => sidebarSave(() => api('POST', `/api/conversations/${action}`, {
+    chats: chats.map((c) => ({ project_id: c.projectId, id: c.id })), page: PAGE_ID,
+  })));
+  if (!result) return null;
+  const errors = new Map(result.failed.map((c) => [c.id, c.error]));
+  return {
+    done: chats.filter((c) => !errors.has(c.id)),
+    failed: chats.filter((c) => errors.has(c.id)).map((c) => ({ ...c, error: errors.get(c.id) })),
+  };
+}
+
+/** The first few by name: with hundreds of chats the message would fill the screen. */
+const failedChats = (failed) => failed.slice(0, 3).map((c) => `${c.title}: ${c.error}`).join(' ') + (failed.length > 3 ? ` And ${failed.length - 3} more.` : '');
+
 async function removeChats(chats) {
   const action = ++undoAction;
-  const deleted = [];
-  const failed = [];
-  for (const c of chats) {
-    try {
-      await sidebarSave(() => api('DELETE', `/api/projects/${c.projectId}/conversations/${c.id}`, { page: PAGE_ID }));
-      deleted.push(c);
-      sidebar.conversations.set(c.projectId, (sidebar.conversations.get(c.projectId) ?? []).filter((x) => x.id !== c.id));
-      if (sidebar.selection?.kind === 'chats') sidebar.selection.ids.delete(selectionKey('chats', c.projectId, c.id));
-    } catch (error) {
-      failed.push({ ...c, error });
-    }
+  const result = await changeChats('delete', chats);
+  if (!result) return;
+  const { done: deleted, failed } = result;
+  const gone = new Set(deleted.map((c) => c.id));
+  for (const id of new Set(deleted.map((c) => c.projectId))) {
+    sidebar.conversations.set(id, (sidebar.conversations.get(id) ?? []).filter((c) => !gone.has(c.id)));
   }
+  pruneSelection();
   if (sidebar.selection && !sidebar.selection.ids.size) sidebar.selection = null;
   renderSidebar();
+  refreshSidebarSoon(); // each project's link goes to its latest chat, which may be gone now
   const r = state.route;
   const open = r?.name === 'project' && r.tab === 'chat' && deleted.find((c) => c.projectId === r.id && String(c.id) === r.chat);
   if (open) {
     open.reopen = true;
     location.hash = `#/project/${open.projectId}/chat/new`;
   }
-  if (failed.length) toast(`Not deleted: ${failed.map((c) => `${c.title}: ${c.error.message}`).join(' ')}`, 'error');
+  if (failed.length) toast(`Not deleted: ${failedChats(failed)}`, 'error');
   if (deleted.length && action === undoAction) {
     showUndo(`Deleted ${deleted.length} ${deleted.length === 1 ? 'chat' : 'chats'}.`, () => undoDeletedChats(deleted));
   }
 }
 
 async function undoDeletedChats(chats) {
-  const failed = [];
-  let restored = 0;
-  for (const c of chats) {
-    try {
-      await sidebarSave(() => api('POST', `/api/projects/${c.projectId}/conversations/${c.id}/restore`, { page: PAGE_ID }));
-      restored++;
-    } catch (error) {
-      failed.push({ ...c, error });
-    }
-  }
+  const result = await changeChats('restore', chats);
+  if (!result) return;
+  const { done, failed } = result;
+  const restored = done.length;
   await refreshSidebar().catch(() => {});
   refreshCurrent();
   const r = state.route;
@@ -1051,7 +1085,7 @@ async function undoDeletedChats(chats) {
   const back = chats.find((c) => c.reopen && r?.name === 'project' && r.id === c.projectId && r.tab === 'chat' && r.chat === 'new');
   if (back && !failed.some((c) => c.id === back.id)) location.hash = `#/project/${back.projectId}/chat/${back.id}`;
   if (restored) toast(restored === 1 ? 'Chat brought back.' : `${restored} chats brought back.`);
-  if (failed.length) toast(`Could not bring back: ${failed.map((c) => `${c.title}: ${c.error.message}`).join(' ')}`, 'error');
+  if (failed.length) toast(`Could not bring back: ${failedChats(failed)}`, 'error');
 }
 
 async function restoreChat(projectId, conversationId) {
@@ -1169,20 +1203,24 @@ function renderSelectionBar() {
   const bar = $('#side-selection');
   const focused = bar.contains(document.activeElement) ? document.activeElement.dataset.selectionAction : null;
   const s = sidebar.selection;
+  $('#select-chats').setAttribute('aria-pressed', String(Boolean(s)));
   bar.hidden = !s;
   if (!s) {
     bar.innerHTML = '';
     return;
   }
   const count = s.ids.size;
+  const everyChat = s.kind === 'chats' && count > 0 && state.projects.every((p) => sidebar.conversations.get(p.id)?.every((c) => s.ids.has(selectionKey('chats', p.id, c.id))));
   bar.innerHTML = `
     <div class="side-selection-count" role="status">${count} ${count === 1 ? s.kind.slice(0, -1) : s.kind} selected</div>
     <div class="side-selection-actions">
       ${s.kind === 'projects' ? '<button type="button" class="small" data-selection-action="move">Move to folder…</button>' : ''}
-      <button type="button" class="small danger" data-selection-action="delete">Delete</button>
+      ${s.kind === 'chats' ? `<button type="button" class="small" data-selection-action="all">${everyChat ? 'Select none' : 'Select all'}</button>` : ''}
+      <button type="button" class="small danger" data-selection-action="delete" ${count ? '' : 'disabled'}>Delete</button>
       <button type="button" class="small" data-selection-action="cancel">Cancel</button>
     </div>`;
   $('[data-selection-action="move"]', bar)?.addEventListener('click', (e) => selectionMoveMenu(e.currentTarget));
+  $('[data-selection-action="all"]', bar)?.addEventListener('click', () => selectChatsOf(state.projects));
   $('[data-selection-action="delete"]', bar).addEventListener('click', () => s.kind === 'chats' ? deleteSelectedChats() : deleteSelectedProjects());
   $('[data-selection-action="cancel"]', bar).addEventListener('click', () => cancelSelection(true));
   if (focused) $(`[data-selection-action="${focused}"]`, bar)?.focus({ preventScroll: true });
@@ -1246,8 +1284,12 @@ function projectGroupHtml(p, r) {
   const open = !sidebar.collapsed.has(p.id);
   const here = r.name === 'project' && r.id === p.id;
   const selecting = Boolean(sidebar.selection);
-  const selected = sidebar.selection?.kind === 'projects' && sidebar.selection.ids.has(p.id);
   const chats = sidebar.conversations.get(p.id) ?? [];
+  // While chats are chosen, the project's box shows whether all or some of its chats are.
+  const choosingChats = sidebar.selection?.kind === 'chats';
+  const chosenChats = choosingChats ? chats.filter((c) => sidebar.selection.ids.has(selectionKey('chats', p.id, c.id))).length : 0;
+  const selected = choosingChats ? chosenChats > 0 && chosenChats === chats.length : Boolean(sidebar.selection?.ids.has(p.id));
+  const partly = chosenChats > 0 && !selected;
   const pinned = chats.filter((c) => c.pinned);
   const unpinned = chats.filter((c) => !c.pinned);
   const newChatHere = here && r.chat === 'new';
@@ -1261,8 +1303,8 @@ function projectGroupHtml(p, r) {
   const selectionAttrs = (chosen) => selecting ? `role="button" aria-pressed="${chosen}" aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"` : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"';
   return `<div class="side-project ${open ? 'open' : ''} ${here ? 'here' : ''}" data-project="${p.id}">
       <div class="side-project-head ${selected ? 'selected' : ''}">
-        <a href="${latestChatHref(p)}" class="side-project-name" title="${esc(p.name)}" draggable="false" ${projectHere ? 'aria-current="page"' : ''} ${dot ? `aria-describedby="${statusId}"` : ''} ${selectionAttrs(selected)}>
-          ${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}
+        <a href="${latestChatHref(p)}" class="side-project-name" title="${esc(choosingChats ? `Select all chats of ${p.name}` : p.name)}" draggable="false" ${projectHere ? 'aria-current="page"' : ''} ${dot ? `aria-describedby="${statusId}"` : ''} ${selectionAttrs(partly ? 'mixed' : selected)}>
+          ${selecting ? `<span class="side-check ${partly ? 'partly' : ''}" aria-hidden="true">${selected ? icon('check', 12) : partly ? '–' : ''}</span>` : ''}
           <span class="side-agent ${p.run_blocked_reason ? 'retired' : p.agent}" aria-hidden="true">${agentIcon(p.agent, { size: 16, label: false })}</span>
           <span class="side-project-label">${esc(p.name)}</span>
         </a>${dot}
