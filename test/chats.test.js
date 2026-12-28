@@ -160,6 +160,8 @@ test('the start page lists the chats of all projects: the last active first, wit
   // The project that keeps the picture jobs is not one of the owner's.
   db.prepare("UPDATE projects SET picture_provider = 'openai' WHERE id = ?").run(two.id);
   assert.ok(ours().every((c) => c.project_id === one.id));
+  // Else the real server of a later test would go on with it when it starts, as with any interrupted session.
+  db.prepare("UPDATE runs SET status = 'success', ended_at = started_at WHERE status = 'running' AND project_id = ?").run(one.id);
 });
 
 test('a transaction inside another one is undone alone when it fails, and with the outer one when that fails', () => {
