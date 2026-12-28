@@ -30,6 +30,8 @@ export const MEMBER_WRITE_ROUTES = writeTable([
   'PUT /api/projects/:id/conversations/:cid',
   'DELETE /api/projects/:id/conversations/:cid',
   'POST /api/projects/:id/conversations/:cid/restore',
+  'POST /api/conversations/delete',
+  'POST /api/conversations/restore',
   'PUT /api/projects/:id/memory',
   'POST /api/projects/:id/memory/delete',
   'POST /api/projects/:id/memory/export',

@@ -119,12 +119,12 @@ a, button, .btn { transition: background-color .15s ease, border-color .15s ease
 .side-nav .ic { color: var(--muted); }
 .side-nav .side-nav-new { font-weight: 600; }
 .side-nav-new .ic { color: var(--accent-dark); }
+.side-list-head { display: flex; align-items: center; justify-content: space-between; padding: 5px 2px 0 9px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
 .side-projects {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 7px 2px 8px;
-  border-top: 1px solid var(--border);
+  padding: 3px 2px 8px;
   scrollbar-width: thin;
   -webkit-user-select: none;
   user-select: none;
@@ -194,7 +194,7 @@ a, button, .btn { transition: background-color .15s ease, border-color .15s ease
 .side-chat { padding-left: 7px; }
 .side-chat[aria-current] { font-weight: 600; }
 .side-chat.new, .side-chat-pin { color: var(--muted); }
-.side-chat.new:hover, .side-more:hover { background: var(--side-hover); color: var(--text); }
+.side-chat.new:hover, .side-more:hover, .side-more[aria-pressed="true"] { background: var(--side-hover); color: var(--text); }
 .side-more { font-size: 12px; padding: 4px 7px; }
 .side-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; display: inline-block; margin: 0 2px; }
 .side-dot.working { width: 11px; height: 11px; border: 1.5px solid var(--accent-dark); border-right-style: dotted; animation: sidebar-spin .7s linear infinite; }
@@ -221,6 +221,7 @@ a, button, .btn { transition: background-color .15s ease, border-color .15s ease
 }
 .side-pr:hover { background: var(--panel); }
 .side-check { width: 15px; height: 15px; border: 1.5px solid var(--border-strong); border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: var(--panel); color: var(--accent-ink); }
+.side-check.partly { border-color: var(--accent); color: var(--accent-dark); font-size: 12px; font-weight: 700; line-height: 1; }
 .selected .side-check { background: var(--accent); border-color: var(--accent); }
 .side-project-head.selected, .side-chat-row.selected, .side-chat-row.selected:hover, .side-chat-row.selected:focus-within { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .side-selection { border-top: 1px solid var(--border); padding: 9px 4px; }

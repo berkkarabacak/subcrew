@@ -1140,12 +1140,15 @@ app.put('/api/projects/:id/conversations/:cid', wrap((req) => {
   return conversation;
 }));
 
-/** Hides a chat and its place in the sidebar. Its runs, logs, files and all other project data stay. */
-app.delete('/api/projects/:id/conversations/:cid', wrap((req) => {
-  const p = requireProject(req.params.id);
-  const conversation = requireConversation(p.id, req.params.cid);
+/**
+ * Hides a chat and its place in the sidebar. Its runs, logs, files and all other project data stay. `current`: the
+ * project's current chat changed with it.
+ */
+function hideChat(projectId, conversationId) {
+  const p = requireProject(projectId);
+  const conversation = requireConversation(p.id, conversationId);
   // Asked again (a page that did not know yet): what deleting it changed stays remembered.
-  if (conversation.deleted) return conversation;
+  if (conversation.deleted) return { conversation, current: false };
   if (activeConversationId(p.id) === conversation.id) throw httpError(409, 'This chat is running now. Wait until it has finished (or stop it), then delete it.');
   const current = p.conversation_id === conversation.id;
   if (current && queuedMessages(p.id).length) {
@@ -1155,20 +1158,47 @@ app.delete('/api/projects/:id/conversations/:cid', wrap((req) => {
   const previous = current
     ? { session_id: p.session_id, fresh_pending: p.fresh_after_failure ? 2 : p.fresh_pending ? 1 : 0 }
     : null;
-  const deleted = setConversationDeleted(p.id, conversation.id, true, previous);
+  return { conversation: setConversationDeleted(p.id, conversation.id, true, previous), current };
+}
+
+function bringChatBack(projectId, conversationId) {
+  const p = requireProject(projectId);
+  requireConversation(p.id, conversationId);
+  const conversation = setConversationDeleted(p.id, conversationId, false);
+  return { conversation, current: p.conversation_id !== conversation.id && getProject(p.id).conversation_id === conversation.id };
+}
+
+const changeChat = (change) => wrap((req) => {
+  const { conversation, current } = change(req.params.id, req.params.cid);
   if (current) emit('projects-changed', {});
   emit('sidebar-changed', { by: savedBy(req.body) });
-  return deleted;
-}));
-
-app.post('/api/projects/:id/conversations/:cid/restore', wrap((req) => {
-  const p = requireProject(req.params.id);
-  requireConversation(p.id, req.params.cid);
-  const conversation = setConversationDeleted(p.id, req.params.cid, false);
-  if (p.conversation_id !== conversation.id && getProject(p.id).conversation_id === conversation.id) emit('projects-changed', {});
-  emit('sidebar-changed', { by: savedBy(req.body) });
   return conversation;
-}));
+});
+app.delete('/api/projects/:id/conversations/:cid', changeChat(hideChat));
+app.post('/api/projects/:id/conversations/:cid/restore', changeChat(bringChatBack));
+
+/** The same for many chats, [{ project_id, id }]: one that cannot be changed is named and does not stop the others. */
+const changeChats = (change) => wrap((req) => {
+  const chats = req.body?.chats;
+  if (!Array.isArray(chats) || !chats.length) throw httpError(400, 'Choose at least one chat.');
+  const done = [];
+  const failed = [];
+  let current = false;
+  for (const chat of chats) {
+    const which = { project_id: Number(chat?.project_id), id: Number(chat?.id) };
+    try {
+      if (change(which.project_id, which.id).current) current = true;
+      done.push(which);
+    } catch (err) {
+      failed.push({ ...which, error: redact(err.message) });
+    }
+  }
+  if (current) emit('projects-changed', {});
+  if (done.length) emit('sidebar-changed', { by: savedBy(req.body) });
+  return { done, failed };
+});
+app.post('/api/conversations/delete', changeChats(hideChat));
+app.post('/api/conversations/restore', changeChats(bringChatBack));
 
 app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
   const p = requireProject(req.params.id);
