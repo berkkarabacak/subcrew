@@ -30,7 +30,6 @@ import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterResto
 import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
-import { overview } from './overview.js';
 // feat/activity-log: the daily history and the activity report.
 import { activityReport, activityQuery, catchUpDays, snapshotRecentDays } from './dailyStats.js';
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, mainLoginCommand, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
@@ -273,7 +272,7 @@ function projectSummary(p) {
     run_blocked_reason: runBlockedReason ?? undefined,
     schedule_text: describeSchedule(p.schedule),
     next_run: nextRunFor(p),
-    last_run: last ? { id: last.id, status: last.status, started_at: last.started_at, ended_at: last.ended_at, cost_usd: last.cost_usd, model: last.model } : null,
+    last_run: last ? { id: last.id, status: last.status, started_at: last.started_at, ended_at: last.ended_at, cost_usd: last.cost_usd, model: last.model, conversation_id: last.conversation_id } : null,
     sidebar_conversation_id: p.conversation_id ?? (last ? db.prepare(`
       SELECT r.conversation_id FROM runs r
       LEFT JOIN conversation_meta m ON m.project_id = r.project_id AND m.conversation_id = r.conversation_id
@@ -723,9 +722,6 @@ app.post('/api/schedule/preview', wrap((req) => {
 // ---------- Projects ----------
 
 app.get('/api/search', wrap((req) => searchAll(req.query.q)));
-
-// The start page: 30 days of work, who works now and the latest results (src/overview.js).
-app.get('/api/overview', wrap(() => overview()));
 
 app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'today'))));
 // feat/activity-log: the activity report for the app's own pages, with step labels.
@@ -1564,14 +1560,8 @@ app.use('/preview/:id', (req, res) => {
 // ---------- Static UI ----------
 
 app.get('/vendor/marked.js', (req, res) => res.sendFile(path.join(APP_ROOT, 'node_modules', 'marked', 'lib', 'marked.umd.js')));
-// Movement (public/js/motion.js): ready-made browser modules, served as they are. index.html's import map names them.
-for (const [name, dir] of Object.entries({
-  'paper-shaders': ['@paper-design', 'shaders', 'dist'],
-  'number-flow': ['number-flow', 'dist'],
-  'auto-animate': ['@formkit', 'auto-animate'],
-})) {
-  app.use(`/vendor/${name}`, express.static(path.join(APP_ROOT, 'node_modules', ...dir), { index: false, setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
-}
+// The drifting colours of the sign-in page (public/js/colours.js): ready-made browser modules, served as they are.
+app.use('/vendor/paper-shaders', express.static(path.join(APP_ROOT, 'node_modules', '@paper-design', 'shaders', 'dist'), { index: false, setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
 app.use(express.static(path.join(APP_ROOT, 'public'), { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 

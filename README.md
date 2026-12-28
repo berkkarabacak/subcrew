@@ -21,7 +21,13 @@ Nothing else. The app downloads everything else it needs by itself the first tim
 
 ## The start page
 
-**Home** shows everything at a glance: which agents work now, the last 30 days in numbers, the agents linked to their latest results, and the hours worked each day. All of it is counted from the sessions on this app. Press a result to open its conversation. If your device is set to reduce motion, nothing on the page moves.
+**Home** is where work starts. Write what you want in the message box, choose the project (it remembers your last choice) and press Enter: it starts a new chat there. Below the box:
+
+- **Needs you** shows only what waits for you: agents that are not signed in, out of usage or out of credit, projects whose last session failed or reached a limit in the last 7 days, and messages that are held until you send them.
+- **Working now** shows the chats an agent works on at the moment.
+- **Your chats** lists the chats of all projects.
+
+The numbers (sessions, time and cost) are on the **Usage** page.
 
 ## Choosing an agent
 

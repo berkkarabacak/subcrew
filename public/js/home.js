@@ -1,247 +1,273 @@
-// The start page ("Control room"): 30 days of work in numbers, the agents and what they finished, and the days.
-// Everything on it comes from GET /api/overview (src/overview.js). Nothing is a sample.
-import { $, $$, api, esc, state, icon, agentAvatar, fmtDuration, timeAgo } from './util.js';
-import { untilText } from './availability.js';
-import { driftingColours, reducedMotion } from './colours.js';
-import { rollNumber, slideRows } from './motion.js';
+// The start page: a message box that starts a new chat, what needs the owner, what works now, and the chats.
+import { $, $$, api, esc, state, icon, toast, agentAvatar, agentLabel, timeAgo } from './util.js';
+import { AGENTS, AGENT_PROBLEMS, agentProblem } from './agents.js';
+import { availabilitySentence, waitsForAgent } from './availability.js';
+import { availabilityBanners } from './availabilityUi.js';
+import { projectIndicator, projectLists } from './sidebar.js';
+import { SETTINGS_PAGES, settingsAvailable } from './settingsCatalog.js';
+import { loadDraft, saveDraft } from './chat.js';
+import { mountChatList } from './chatList.js';
 
-const REFRESH_MS = 30_000;
-const RESULTS = 5;
-const plural = (n, one) => `${n.toLocaleString('en-US')} ${one}${n === 1 ? '' : 's'}`;
-const dayName = (day, options) => new Date(`${day}T12:00:00`).toLocaleDateString('en-GB', options);
-const resultHref = (r) => `#/project/${r.project_id}${r.conversation_id == null ? '' : `/chat/${r.conversation_id}`}`;
+const NEEDS_SHOWN = 5;
+const OLD_FAILURE_MS = 7 * 86_400_000;
+const REDRAW_MS = 30_000;
+const DRAFT = 'home';
+const LAST_PROJECT = 'homeProject';
 
-const STATS = [
-  ['sessions', 'Work sessions', {}],
-  ['hours', 'Hours worked by agents', { maximumFractionDigits: 0 }],
-  ['finished', 'Finished successfully', {}],
-  ['cost_usd', 'Paid to AI services', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }],
-];
+const chatHref = (project, chat = project.sidebar_conversation_id) => `#/project/${project.id}${chat == null ? '' : `/chat/${chat}`}`;
 
-const frameHtml = () => `
-  <div class="home">
-    <section class="home-hero" aria-labelledby="home-title">
-      <div class="home-colours" id="home-colours" aria-hidden="true"></div>
-      <div class="home-hero-text">
-        <h1 id="home-title">One control room for all your AI agents</h1>
-        <p class="home-live" id="home-live" role="status"><span class="home-live-dot"></span><span>Looking at the agents…</span></p>
-      </div>
-      <div class="home-actions">
-        ${state.guest ? '' : `<a class="btn primary" href="#/new">${icon('plus')} New project</a>`}
-        <button type="button" id="home-talk">${icon('mic')} Talk to Subcrew</button>
-      </div>
-      <dl class="home-stats" aria-label="The last 30 days">
-        ${STATS.map(([key, label]) => `<div><dt>${label}</dt><dd data-stat="${key}">0</dd></div>`).join('')}
-      </dl>
-    </section>
-    <section class="home-flow" id="home-flow" aria-labelledby="home-flow-title">
-      <h2 class="sr-only" id="home-flow-title">The agents and their latest results</h2>
-      <svg class="home-beams" id="home-beams" aria-hidden="true"></svg>
-      <div class="home-col">
-        <h3>Agents</h3>
-        <ul class="home-agents" id="home-agents"></ul>
-      </div>
-      <div class="home-hub" id="home-hub"><img src="/icon.png" alt="" width="44" height="44" /><span>Subcrew</span></div>
-      <div class="home-col">
-        <h3 id="home-results-title">Latest results</h3>
-        <ul class="home-results" id="home-results"></ul>
-      </div>
-      <p class="home-note muted small">The more dots leave an agent, the more it worked in the last 30 days.</p>
-    </section>
-    <section class="home-days" aria-labelledby="home-days-title">
-      <header><h2 id="home-days-title">Hours worked each day</h2><a href="#/usage">See all numbers</a></header>
-      <div class="home-chart" id="home-chart"></div>
-    </section>
-  </div>`;
+/** The projects that can take work, the latest activity first. */
+export const usableProjects = (projects) => projectLists(projects, []).get(0).filter((p) => !p.run_blocked_reason);
 
-/** What the page says first: who works now, or when the last result came in. */
-export function liveLine({ working, latest }) {
-  if (working.length === 1) return `${working[0].agent_label} is working on ${working[0].project}`;
-  if (working.length) return `${working.length} agents are working right now`;
-  if (latest[0]) return `All quiet now. The last result came in ${timeAgo(latest[0].ended_at)}`;
-  return 'Ready for the first project';
+const KEY_MISSING = {
+  claude: (settings) => !settings.has_api_key,
+  openai: (settings) => !settings.openai_key_masked,
+  openrouter: (settings) => !settings.openrouter_key_masked,
+};
+
+/**
+ * What waits for the owner, as rows { agent, title, text, href }: first the agents that have projects and cannot work
+ * (`page`: their Settings page), then the projects with a failed last session or held messages (`at`: when it failed).
+ * A message that waits for its agent starts by itself, and the agent has a row already. Takes the page's `state` with
+ * fresh `projects` and `agents` (GET /api/agents).
+ */
+export function needsYou({ projects = [], agents = {}, agentsAvailability, settings, counts = {} }, now = Date.now()) {
+  const rows = [];
+  const out = availabilityBanners({ agentsAvailability, settings }).agents;
+  for (const { id, page, label } of AGENTS) {
+    const problem = settings && KEY_MISSING[id]?.(settings) ? 'key' : agentProblem(id, agents[id]);
+    if (counts[id] > 0 && ['key', 'install', 'signin'].includes(problem)) {
+      rows.push({ agent: id, page, title: label, text: `${AGENT_PROBLEMS[problem]}.`, href: `#/settings/${page}` });
+    } else if (out.has(id)) {
+      const fact = agentsAvailability[id];
+      const sentence = availabilitySentence(id, fact, { autoStandIn: settings?.auto_stand_in !== false, now });
+      rows.push({ agent: id, page, title: label, text: sentence.slice(label.length + 1), href: `#/settings/${page}/${fact.reason === 'cap' ? 'monthly-cap' : 'availability'}` });
+    }
+  }
+  for (const p of usableProjects(projects)) {
+    const indicator = projectIndicator(p, agents[p.agent], settings, agentsAvailability, now);
+    const run = p.last_run;
+    const at = run?.ended_at ?? run?.started_at;
+    // A session that was stopped by hand waits for nobody, and the app continues an interrupted one by itself. A
+    // failure in a chat that was deleted is over too.
+    const failed = indicator?.kind === 'failed' && ['failed', 'limit_reached'].includes(run.status) &&
+      now - Date.parse(at) < OLD_FAILURE_MS && [null, undefined, p.sidebar_conversation_id].includes(run.conversation_id);
+    const held = (p.queued ?? []).filter((m) => m.held_reason && !waitsForAgent(m)).length;
+    const text = [
+      failed && indicator.label,
+      held && (held === 1 ? '1 message waits for you to send it' : `${held} messages wait for you to send them`),
+    ].filter(Boolean).join(' · ');
+    if (text) rows.push({ agent: p.agent, title: p.name, text, at: failed ? at : null, href: chatHref(p) });
+  }
+  return rows;
 }
 
-/** An agent's line under its name. */
-export function agentNote(a, working, now = Date.now()) {
-  if (working) return ['working', 'Working now'];
-  if (a.available) return a.sessions ? ['ready', `${a.hours < 1 ? '<1' : Math.round(a.hours)} h`, ` · ${plural(a.sessions, 'session')}`] : ['ready', 'Ready'];
-  const until = a.until ? ` until ${untilText(a.until, undefined, now)}` : '';
-  return ['resting', a.reason === 'credit' ? 'Out of credit' : a.reason === 'cap' ? `Monthly cap reached${until}` : `Resting${until}`];
+/** The projects an agent works on now. `chats`: their chats by project (GET /api/sidebar-conversations). */
+export function workingNow(projects, chats = {}) {
+  return projects.filter((p) => p.active_run_id).map((p) => ({
+    agent: p.agent,
+    title: p.name,
+    text: chats[p.id]?.find(({ id }) => id === p.active_conversation_id)?.title ?? '',
+    at: p.last_run?.started_at,
+    href: chatHref(p, p.active_conversation_id),
+  }));
 }
 
-/** How many dots travel along an agent's line: 0 (did nothing) to 7 (did the most). */
-export const dotCount = (hours, most) => (hours > 0 && most > 0 ? Math.max(1, Math.round((hours / most) * 7)) : 0);
+const rowHtml = ({ agent, page, title, text, href }, time) => `<li${page ? ` data-page="${page}"` : ''}><a href="${esc(href)}">
+    ${agentAvatar(agent, 14)}<span class="home-row-text"><b>${esc(title)}</b> ${esc(text)}</span>${time ? `<time>${esc(time)}</time>` : ''}</a></li>`;
 
-/** The chart's top line: the next round number of hours above the busiest day. */
-export function niceTop(max) {
-  const steps = [1, 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 60, 80, 100, 160, 200];
-  return steps.find((s) => s >= max) ?? Math.ceil(max / 100) * 100;
-}
+const partHtml = (id, title) => `<section class="home-part" id="${id}" aria-labelledby="${id}-title" hidden>
+    <h2 id="${id}-title">${title}</h2><div class="home-rows"></div></section>`;
 
-export function chartHtml(days) {
-  const top = niceTop(Math.max(...days.map((d) => d.hours), 0));
-  const label = (d) => dayName(d.day, { day: 'numeric', month: 'short' });
-  const marks = [0, 7, 14, 21, days.length - 1];
-  return `
-    <div class="home-grid" aria-hidden="true"><span>${top} h</span><span>${top / 2} h</span><span>0</span></div>
-    <div class="home-bars" aria-hidden="true">
-      ${days.map((d, i) => `<div class="home-bar" data-day="${i}"><i style="--v:${top ? (d.hours / top).toFixed(4) : 0};--i:${i}"${d.hours ? '' : ' class="is-quiet"'}></i></div>`).join('')}
+const boxHtml = () => `
+  <form class="composer" id="home-form">
+    <textarea id="home-message" rows="2" aria-label="Your message"></textarea>
+    <div class="composer-bar">
+      <div class="composer-info">
+        <span class="composer-choice home-project"><select id="home-project" aria-label="Project"></select>${icon('chevron', 12)}</span>
+        <span class="home-agent" id="home-agent" title="The agent that will do it"></span>
+      </div>
+      <div class="composer-actions">
+        <button type="submit" class="send-btn" id="home-send" title="Send (Enter)" aria-label="Send" disabled>${icon('send', 18)}</button>
+      </div>
     </div>
-    <div class="home-axis" aria-hidden="true">${marks.map((i) => `<span style="--at:${(i + 0.5) / days.length}">${i === days.length - 1 ? 'Today' : label(days[i])}</span>`).join('')}</div>
-    <div class="home-tip" id="home-tip" hidden></div>
-    <div class="sr-only"><table><caption>Hours worked each day</caption><thead><tr><th>Day</th><th>Hours</th><th>Sessions</th></tr></thead>
-      <tbody>${days.map((d) => `<tr><td>${label(d)}</td><td>${d.hours}</td><td>${d.sessions}</td></tr>`).join('')}</tbody></table></div>`;
+  </form>
+  <p class="field-msg bad" id="home-error" role="alert"></p>
+  <a class="btn primary big" id="home-new" href="#/new" hidden>${icon('plus')} New project</a>`;
+
+function lastProject() {
+  try {
+    return Number(localStorage.getItem(LAST_PROJECT));
+  } catch {
+    return 0;
+  }
 }
 
-export function mountHome(view, { onTalk }) {
+export function mountHome(view, { loadAgents, onDelete }) {
   let closed = false;
-  let data = null;
-  let drawn = {};
-  let stopColours = () => {};
-  let timer = null;
-  let frame = 0;
-  const redrawBeams = () => {
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(drawBeams);
-  };
-  const sizes = new ResizeObserver(redrawBeams);
+  let projects = state.projects.length ? state.projects : null; // null: not loaded yet
+  let chats = {};
+  let agents = {};
+  let chosen = lastProject();
+  let allNeeds = false;
+  let request = 0;
+  const drawn = new Map();
 
-  function build() {
-    view.innerHTML = frameHtml();
-    stopColours = driftingColours($('#home-colours', view));
-    $('#home-talk', view).addEventListener('click', onTalk);
-    for (const id of ['#home-agents', '#home-results']) slideRows($(id, view));
-    sizes.observe($('#home-flow', view));
-    const chart = $('#home-chart', view);
-    const hide = () => {
-      const tip = $('#home-tip', chart);
-      if (tip) tip.hidden = true;
-      $('.home-bar.on', chart)?.classList.remove('on');
+  view.innerHTML = `<div class="home">
+    <div class="home-start">
+      <h1>${state.guest ? 'Welcome to Subcrew' : 'What should we work on?'}</h1>
+      ${state.guest ? '' : boxHtml()}
+    </div>
+    ${partHtml('home-needs', 'Needs you')}
+    ${partHtml('home-working', 'Working now')}
+    <div id="home-chats"></div>
+  </div>`;
+  if (!state.guest) wireBox();
+  $('#home-needs', view).addEventListener('click', (e) => {
+    if (e.target.id !== 'home-all-needs') return;
+    allNeeds = !allNeeds;
+    draw();
+  });
+  const list = mountChatList($('#home-chats', view), { onDelete });
+  // Only the times change by themselves ("5 min ago"); everything else comes with an event of the app (app.js).
+  const timer = setInterval(draw, REDRAW_MS);
+  draw();
+
+  /** Draws `html` in `el` when it changed. The keyboard stays on the same link or button. */
+  function put(el, html) {
+    if (drawn.get(el) === html) return;
+    drawn.set(el, html);
+    const nameOf = (item) => item.getAttribute('href') ?? item.id;
+    const focused = el.contains(document.activeElement) ? nameOf(document.activeElement) : null;
+    el.innerHTML = html;
+    if (focused) $$('a, button', el).find((item) => nameOf(item) === focused)?.focus({ preventScroll: true });
+  }
+
+  function wireBox() {
+    const input = $('#home-message', view);
+    const send = $('#home-send', view);
+    const error = $('#home-error', view);
+    const picker = $('#home-project', view);
+    const ready = () => { send.disabled = input.readOnly || !input.value.trim(); };
+    const choose = (id) => {
+      chosen = id;
+      try {
+        localStorage.setItem(LAST_PROJECT, id);
+      } catch {
+        /* storage blocked: the project with the latest activity is offered next time */
+      }
     };
-    chart.addEventListener('pointermove', (e) => {
-      const bar = e.target.closest('.home-bar');
-      if (!bar) return hide();
-      hide();
-      bar.classList.add('on');
-      const d = data.days[Number(bar.dataset.day)];
-      const tip = $('#home-tip', chart);
-      tip.innerHTML = `<b>${d.hours} h</b> ${plural(d.sessions, 'session')}<br><span>${dayName(d.day, { weekday: 'long', day: 'numeric', month: 'long' })}</span>`;
-      tip.hidden = false;
-      const at = bar.offsetLeft + bar.offsetWidth / 2 + bar.parentElement.offsetLeft;
-      const half = tip.offsetWidth / 2;
-      tip.style.left = `${Math.min(Math.max(at, half), chart.clientWidth - half)}px`;
+    input.value = loadDraft(DRAFT);
+    ready();
+    input.addEventListener('input', () => {
+      saveDraft(DRAFT, input.value);
+      error.textContent = '';
+      ready();
     });
-    chart.addEventListener('pointerleave', hide);
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+      e.preventDefault();
+      $('#home-form', view).requestSubmit();
+    });
+    picker.addEventListener('change', () => {
+      if (picker.value === 'new') {
+        location.hash = '#/new';
+        return;
+      }
+      choose(Number(picker.value));
+      error.textContent = '';
+      draw();
+    });
+    $('#home-form', view).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const message = input.value.trim();
+      const project = projects?.find((p) => p.id === chosen);
+      if (!message || !project || input.readOnly) return;
+      choose(project.id);
+      error.textContent = '';
+      input.readOnly = true; // what is typed now would be lost when the chat opens
+      ready();
+      try {
+        const r = await api('POST', `/api/projects/${project.id}/chat`, { message, new_conversation: true });
+        saveDraft(DRAFT, '');
+        // Without a chat yet the message waits in the queue: the new chat page shows it there and opens its chat once
+        // the agent starts on it (chatOnQueue in chat.js).
+        if (!closed) location.hash = `#/project/${project.id}/chat/${r.conversationId ?? 'new'}`;
+      } catch (err) {
+        if (closed) toast(err.message, 'error');
+        else error.textContent = err.message;
+      } finally {
+        input.readOnly = false;
+        ready();
+      }
+    });
+    // Not on a phone, where it would open the keyboard, and not under a dialog.
+    if (matchMedia('(pointer: fine)').matches && !$('#modal-root').children.length) input.focus({ preventScroll: true });
+  }
+
+  function drawBox() {
+    const usable = usableProjects(projects ?? []);
+    const none = projects ? !usable.length : state.counts?.all === 0;
+    $('#home-form', view).hidden = none;
+    $('#home-new', view).hidden = !none;
+    if (!usable.length) return;
+    // Kept from here on, so that new activity elsewhere does not change it under a message being written.
+    const project = usable.find((p) => p.id === chosen) ?? usable[0];
+    chosen = project.id;
+    const picker = $('#home-project', view);
+    if (picker !== document.activeElement) {
+      put(picker, `<optgroup label="Projects">${usable.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup><option value="new">New project…</option>`);
+    }
+    picker.value = String(project.id);
+    // While the agent is out of usage or credit, the one that takes its new work does it.
+    const fact = state.agentsAvailability?.[project.agent];
+    const agent = (fact && !fact.available && fact.takes_new_work_instead) || project.agent;
+    const label = agentLabel(agent);
+    put($('#home-agent', view), `<span class="composer-agent">${agentAvatar(agent, 16)}</span><span>${esc(label)}</span>`);
+    $('#home-message', view).placeholder = project.active_run_id ? `${label} is working there. Your message waits for its turn…` : `Tell ${label} what to do…`;
+  }
+
+  function drawPart(id, rows, time, more = '') {
+    const part = $(`#${id}`, view);
+    part.hidden = !rows.length;
+    put($('.home-rows', part), `<ul>${rows.map((row) => rowHtml(row, row.at && time(row.at))).join('')}</ul>${more}`);
   }
 
   function draw() {
-    const working = data.working.map((w) => ({ ...w, agent_label: data.agents.find((a) => a.agent === w.agent)?.label ?? 'An agent' }));
-    const live = $('#home-live', view);
-    live.classList.toggle('on', working.length > 0);
-    const line = liveLine({ working, latest: data.latest });
-    if (live.lastElementChild.textContent !== line) live.lastElementChild.textContent = line;
-    for (const [key, , format] of STATS) {
-      const el = $(`[data-stat="${key}"]`, view);
-      if (el.dataset.value !== String(data.totals[key])) rollNumber(el, data.totals[key], format);
+    if (!state.guest) {
+      drawBox();
+      // A Member cannot open the owner's Settings pages: for them the banner above the page tells about an agent.
+      const needs = needsYou({ ...state, projects: projects ?? [], agents }).filter(({ page }) => !page || settingsAvailable(SETTINGS_PAGES[page], state));
+      const more = needs.length > NEEDS_SHOWN
+        ? `<button type="button" class="linklike" id="home-all-needs">${allNeeds ? 'Show fewer' : `Show all ${needs.length}`}</button>` : '';
+      drawPart('home-needs', allNeeds ? needs : needs.slice(0, NEEDS_SHOWN), timeAgo, more);
     }
-    const busy = new Set(working.map((w) => w.agent));
-    const agents = [...data.agents].sort((a, b) => busy.has(b.agent) - busy.has(a.agent) || b.hours - a.hours);
-    const agentsHtml = agents.map((a) => {
-      const [kind, text, more = ''] = agentNote(a, busy.has(a.agent));
-      return `<li class="home-agent is-${kind}" data-agent="${a.agent}">${agentAvatar(a.agent, 18)}<span><b>${esc(a.label)}</b><small>${esc(text)}<span class="home-more">${esc(more)}</span></small></span><i aria-hidden="true"></i></li>`;
-    });
-    const results = [
-      ...working.slice(0, 3).map((w) => ({ key: `w${w.project_id}`, agent: w.agent, href: `#/project/${w.project_id}`, title: w.project, text: 'Working now', live: true, meta: `for ${fmtDuration(Date.now() - Date.parse(w.since))}` })),
-      ...data.latest.map((r) => ({ key: `r${r.id}`, agent: r.agent, href: resultHref(r), title: r.project, text: r.summary || r.title, meta: [timeAgo(r.ended_at), r.files ? plural(r.files, 'file') : ''].filter(Boolean).join(' · ') })),
-    ].slice(0, RESULTS);
-    const resultsHtml = results.map((r) => `<li data-key="${r.key}" data-agent="${r.agent}" class="${r.live ? 'live' : ''}"><a href="${r.href}">${agentAvatar(r.agent, 16)}<span><b>${esc(r.title)}</b><small>${esc(r.text)}</small></span><time>${esc(r.meta)}</time></a></li>`);
-    rows($('#home-agents', view), agentsHtml, 'agent');
-    rows($('#home-results', view), resultsHtml, 'key');
-    $('#home-results-title', view).textContent = working.length ? 'Working now, and the latest results' : 'Latest results';
-    if (!results.length) $('#home-results', view).innerHTML = '<li class="home-none muted">Finished work shows up here.</li>';
-    const days = JSON.stringify(data.days);
-    if (drawn.days !== days) {
-      $('#home-chart', view).innerHTML = chartHtml(data.days);
-      $('#home-chart', view).classList.toggle('again', Boolean(drawn.days));
-      drawn.days = days;
-    }
-    drawn.busy = busy;
-    redrawBeams();
+    drawPart('home-working', workingNow(projects ?? [], chats), (at) => `Started ${timeAgo(at)}`);
   }
 
-  /** Puts the new rows in place and keeps the ones that stay, so they slide instead of blinking. */
-  function rows(list, html, key) {
-    const old = new Map($$('li', list).filter((li) => li.dataset[key]).map((li) => [li.dataset[key], li]));
-    const box = document.createElement('ul');
-    box.innerHTML = html.join('');
-    const next = [...box.children].map((li) => {
-      const kept = old.get(li.dataset[key]);
-      if (!kept) return li;
-      if (kept.innerHTML !== li.innerHTML) kept.innerHTML = li.innerHTML;
-      if (kept.className !== li.className) kept.className = li.className;
-      return kept;
-    });
-    for (const li of [...list.children]) if (!next.includes(li)) li.remove();
-    next.forEach((li, i) => { if (list.children[i] !== li) list.insertBefore(li, list.children[i] ?? null); });
-  }
-
-  function drawBeams() {
-    const flow = $('#home-flow', view);
-    const svg = $('#home-beams', view);
-    if (closed || !data || !flow) return;
-    const box = flow.getBoundingClientRect();
-    const hub = $('#home-hub', view).getBoundingClientRect();
-    const stacked = getComputedStyle(svg).display === 'none';
-    if (stacked || !hub.width) return svg.replaceChildren();
-    const most = Math.max(...data.agents.map((a) => a.hours));
-    const midY = hub.top + hub.height / 2 - box.top;
-    const beam = (x1, y1, x2, y2) => `M${x1.toFixed(1)} ${y1.toFixed(1)}C${((x1 + x2) / 2).toFixed(1)} ${y1.toFixed(1)} ${((x1 + x2) / 2).toFixed(1)} ${y2.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-    const parts = [];
-    let count = 0; // spreads the dots of the lines, so they do not all set off together
-    const add = (d, agent, dots, live, phase = 0) => {
-      parts.push(`<path class="home-line ${agent}${live ? ' live' : ''}" d="${d}"/>`);
-      if (reducedMotion()) return;
-      const seconds = live ? 2.2 : 5.5;
-      for (let i = 0; i < dots; i += 1) {
-        parts.push(`<circle class="home-dot ${agent}" r="${live ? 3 : 2.4}"><animateMotion dur="${seconds}s" begin="${(-seconds * (i / dots + phase)).toFixed(2)}s" repeatCount="indefinite" path="${d}"/></circle>`);
-      }
-    };
-    for (const li of $$('.home-agent', flow)) {
-      const r = li.getBoundingClientRect();
-      const a = data.agents.find((x) => x.agent === li.dataset.agent);
-      const live = drawn.busy.has(a.agent);
-      add(beam(r.right - box.left, r.top + r.height / 2 - box.top, hub.left - box.left, midY), a.agent, live ? 6 : dotCount(a.hours, most), live, (count += 0.37));
-    }
-    for (const li of $$('#home-results > li[data-agent]', flow)) {
-      const r = li.getBoundingClientRect();
-      add(beam(hub.right - box.left, midY, r.left - box.left, r.top + r.height / 2 - box.top), li.dataset.agent, li.classList.contains('live') ? 5 : 1, li.classList.contains('live'), (count += 0.37));
-    }
-    const key = `${box.width}x${box.height}|${parts.join('')}`;
-    if (drawn.beams === key) return;
-    drawn.beams = key;
-    svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
-    svg.innerHTML = parts.join('');
-  }
-
-  build();
-  timer = setInterval(() => { if (document.visibilityState === 'visible') refresh().catch(() => {}); }, REFRESH_MS);
-
-  async function refresh() {
-    const next = await api('GET', '/api/overview');
-    if (closed) return;
-    data = next;
+  async function loadProjects() {
+    const mine = ++request;
+    const loaded = await api('GET', '/api/projects');
+    const busy = loaded.filter((p) => p.active_run_id).map((p) => p.id);
+    const titles = busy.length ? await api('GET', `/api/sidebar-conversations?projects=${busy.join(',')}`).catch(() => ({})) : {};
+    if (closed || mine !== request) return;
+    projects = loaded;
+    chats = titles;
     draw();
+    // Asking the agents can take a while: the rest of the page does not wait for it.
+    if (!state.guest) loadAgents().then((info) => {
+      if (closed || !info) return;
+      agents = info;
+      draw();
+    });
   }
 
   return {
-    refresh,
+    refresh: () => Promise.all([list.refresh(), loadProjects()]),
     close() {
       closed = true;
       clearInterval(timer);
-      cancelAnimationFrame(frame);
-      sizes.disconnect();
-      stopColours();
+      list.close();
     },
   };
 }

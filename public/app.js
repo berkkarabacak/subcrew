@@ -222,7 +222,7 @@ function renderBanner() {
   if (accountPromptNeeded(state)) parts.push(accountFinishBannerHtml());
   if (state.guest) parts.push('<div class="banner guest-banner"><span>Demo login: you can look at everything and ask the voice assistant, but nothing is changed or saved.</span></div>');
   if (state.guest) {
-    // The rest is about setting the app up, which a guest cannot do. The start page shows which agents rest.
+    // The rest is about setting the app up, which a guest cannot do.
     b.innerHTML = parts.join('');
     return;
   }
@@ -1462,7 +1462,7 @@ async function router() {
 
 let home = null;
 async function renderHome() {
-  home ??= mountHome(view, { onTalk: () => $('#voice-mic').click() });
+  home ??= mountHome(view, { loadAgents, onDelete: (chats) => deleteChats(chats) });
   return home.refresh();
 }
 function closeHome() {
