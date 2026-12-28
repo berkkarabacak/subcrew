@@ -217,8 +217,8 @@ on. Until then the sign-in page shows email and password only, and invites and r
      in the Google Account when it is no longer used.
 
 ## 7. Updates and going back
-**Nothing updates by itself**, unless automatic updates from GitHub are set up (below). Release a new version when
-Berk asks:
+**Nothing updates by itself**, unless the server releases by itself or GitHub does it (both below). Release a new
+version when Berk asks with `deploy/release.sh` (next part), or without any tests, on a server that has neither:
 
 ```bash
 cd /opt/agent-runner && git pull && deploy/run.sh
@@ -240,7 +240,41 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 - An MCP client whose connection was cut can call `wait_for_reply` again with the same ticket. If a backup restore was
   interrupted, upload that backup again.
 
-**Automatic updates from GitHub** (when Berk wants them): every change of the `main` branch that passed GitHub's
+### Releases on the server, without GitHub Actions
+
+Since the end of December 2026 GitHub Actions is not used, so this server tests and releases by itself. It needs
+`deploy/auto-deploy.sh` set up once (below), and works as root:
+
+| What | Command |
+|---|---|
+| Release the newest commit of `main` now, or one commit (also one that failed before) | `/opt/agent-runner/deploy/release.sh [commit]` |
+| From now on by itself / not any more | `/opt/agent-runner/deploy/release.sh install` / `uninstall` |
+| What runs, what waits, what failed | `/opt/agent-runner/deploy/release.sh status` |
+
+- Every 10 minutes it looks for a new commit of `main`. It builds the image, runs the whole Linux test suite and
+  `.github/agent-cli-checks.mjs` in throwaway containers (at most 4 CPUs and 3 GB, last in line for the CPU), and
+  calls `agent-runner-deploy` only when everything passed. Test files that failed get one second try, one at a time;
+  the result names them.
+- What failed is not tried again by itself. `status` says so and names the log in `/var/lib/agent-runner-release/failed`.
+- **Not tested here:** Windows, ARM64, HTTPS with `deploy/https.sh`, `shellcheck` and the Flow helper's Chromium test.
+  Run `npm test` on a Windows computer before merging.
+- **Agent programs:** every 6 hours it takes new versions that are at least 6 hours old, one program at a time, tests
+  them the same way and releases them. The server cannot write to GitHub, so such an update is a commit on this server
+  only, on top of `main`. Each later release puts these commits on top of the new `main`; where `main` changed the same
+  version, `main` wins. `status` lists them. To bring them to GitHub, on a computer that may push:
+  `git fetch ssh://root@<server>/opt/agent-runner main && git push origin FETCH_HEAD:main`. If GitHub refuses because
+  `main` moved on, wait until the server has released the newest `main`, then repeat both. On such a server use
+  `deploy/release.sh` or `agent-runner-deploy <commit>`, not `git pull`.
+- Settings for the timer, in `/etc/agent-runner/release.env`: `AGENT_UPDATES=off`, `AGENT_UPDATES_HOLD=kimi,claude-sdk`,
+  `AGENT_UPDATES_MIN_AGE_HOURS=6`.
+- After going back to an older version by hand, agent programs wait for the next release, but a new commit of `main` is
+  still released. To stay on the older version, run `deploy/release.sh uninstall` first.
+- If GitHub Actions works again, both ways can stay on: `agent-runner-deploy` runs one update at a time, answers
+  "Up to date" for a commit that already runs and never goes back to an older `main`.
+
+### Automatic updates from GitHub
+
+**When Berk wants them**, and GitHub Actions works: every change of the `main` branch that passed GitHub's
 checks (the "CI" workflow) is brought to this server by itself.
 - Setting up, once, as root: `/opt/agent-runner/deploy/auto-deploy.sh install "<the public key>"`. Berk keeps the
   matching private key as the secret `DEPLOY_SSH_KEY` of the repository's `production` environment on GitHub, with the
@@ -298,6 +332,8 @@ checks (the "CI" workflow) is brought to this server by itself.
   it (section 5).
 
 ### Automatic agent updates
+
+This part is about the updates that GitHub Actions makes. The server makes its own, see "Releases on the server".
 
 Leave updates off until the server can pause new work and check real agents. Right before pushing to main, the bot
 checks again that the workflow is still enabled and, when its token may read repository variables, that

@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -255,12 +255,37 @@ export async function applyUpdate(target, {
   writeFileSync(dockerPath, edited);
 }
 
+// deploy/release.sh runs this file on the server. A folder there keeps what GitHub's issues keep for
+// agent-update-workflow.mjs: when a Kimi version was first seen. `failed` names the updates that did not pass there.
+export function serverState(dir, failed = '', now = Date.now()) {
+  const file = join(dir, 'kimi-first-seen');
+  return {
+    blocked: (id, version) => failed.split(/\s+/).includes(`${id}-${version}.log`),
+    firstSeen(version) {
+      const [seen, time] = existsSync(file) ? readFileSync(file, 'utf8').split(' ') : [];
+      if (seen === version && Number(time)) return Number(time);
+      writeFileSync(file, `${version} ${now}`);
+      return now;
+    },
+    onFailure: (id, version, step, error) => console.error(`Not checked: ${programs[id]} ${version} (${step}: ${error.message})`),
+  };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2];
   if (!['--check', '--apply'].includes(mode)) throw new Error('Use --check or --apply');
+  const state = process.env.AGENT_UPDATES_STATE;
   const { report, target } = await checkUpdates({
     token: process.env.GH_TOKEN, hold: process.env.AGENT_UPDATES_HOLD, ageHours: process.env.AGENT_UPDATES_MIN_AGE_HOURS,
+    ...(state && serverState(state, process.env.AGENT_UPDATES_FAILED)),
   });
-  if (mode === '--apply' && target) await applyUpdate(target, { token: process.env.GH_TOKEN });
+  if (mode === '--apply' && target) {
+    // For deploy/release.sh: the name a failure is remembered by and the commit message.
+    if (state) {
+      writeFileSync(join(state, 'update'),
+        `${target.id}-${target.version}\nAgent programs: ${target.name} ${target.pin} → ${target.version}\n`);
+    }
+    await applyUpdate(target, { token: process.env.GH_TOKEN });
+  }
   console.log(JSON.stringify(report));
 }

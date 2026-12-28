@@ -59,6 +59,9 @@ app_port() {
   esac
 }
 
+# The image that the Dockerfile in folder $1 starts from.
+base_image() { awk '$1 == "FROM" { print $2; exit }' "$1/Dockerfile"; }
+
 docker_pull_with_retries() {
   local image="$1" attempt
   for attempt in 1 2 3 4; do
