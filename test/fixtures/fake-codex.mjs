@@ -31,7 +31,7 @@ let AUTH = fakeLoginReady(HOME) ? '1' : (EXTRA ? process.env.FAKE_CODEX_EXTRA_AU
   (HOME && fs.existsSync(path.join(HOME, 'auth.json')) ? 'apikey' : '1');
 
 // ---- Command line: -c key=value settings may come before or after the command.
-const VALUE_FLAGS = new Set(['--cd', '-C', '--sandbox', '-s', '--model', '-m']);
+const VALUE_FLAGS = new Set(['--cd', '-C', '--sandbox', '-s', '--model', '-m', '--effort']);
 const config = {};
 const flags = {};
 const positionals = [];
@@ -222,7 +222,7 @@ async function exec() {
   const resumeId = rest[0] === 'resume' ? rest[1] : null;
   const prompt = await readStdin();
   const cwd = flags['--cd'] ?? flags['-C'] ?? process.cwd();
-  record({ command: 'exec', resume: resumeId, model: flags['--model'] ?? flags['-m'] ?? null, sandbox: flags['--sandbox'] ?? null, json: Boolean(flags['--json']), cwd, prompt });
+  record({ command: 'exec', resume: resumeId, model: flags['--model'] ?? flags['-m'] ?? null, effort: flags['--effort'] ?? null, sandbox: flags['--sandbox'] ?? null, json: Boolean(flags['--json']), cwd, prompt });
 
   const threads = loadThreads();
   if (resumeId && !threads[resumeId]) {

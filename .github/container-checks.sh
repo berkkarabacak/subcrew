@@ -68,12 +68,15 @@ for (const dir of [process.env.HOME, process.env.CODEX_HOME, process.env.RUNNER_
 }
 assert.deepEqual(fs.readdirSync(process.env.CODEX_HOME), []);
 // Includes codexBaseArgs, the memory server settings and the optional reasoning setting.
-const args = codexExecArgs({ folder, effort: 'high', instructions: 'Reply directly.', memoryUrl: 'http://127.0.0.1:1/mcp/check' });
-const run = spawnSync('codex', args, { cwd: folder, input: 'Reply with exactly: OK', encoding: 'utf8', timeout: 60_000 });
-const output = run.stdout + run.stderr;
-assert.ok(!run.error && run.status > 0, 'Expected exec to exit with an error');
-assert.doesNotMatch(output, /unknown|--config|legacy|unrecognized|unexpected argument|invalid (?:value|config)|config(?:uration)? error|failed to (?:load|parse).*config/i);
-assert.match(output, /not logged in|codex login|missing (?:bearer|authentication|api key)|401 Unauthorized|network is unreachable|error sending request|connection (?:refused|failed)|dns error/i);
+// A continued thread too: Codex refuses some options there that a new one accepts.
+for (const resumeId of [null, '0f0f0f0f-1111-4222-8333-444444444444']) {
+  const args = codexExecArgs({ folder, effort: 'high', instructions: 'Reply directly.', memoryUrl: 'http://127.0.0.1:1/mcp/check', resumeId });
+  const run = spawnSync('codex', args, { cwd: folder, input: 'Reply with exactly: OK', encoding: 'utf8', timeout: 60_000 });
+  const output = run.stdout + run.stderr;
+  assert.ok(!run.error && run.status > 0, 'Expected exec to exit with an error');
+  assert.doesNotMatch(output, /unknown|--config|legacy|unrecognized|unexpected argument|invalid (?:value|config)|config(?:uration)? error|failed to (?:load|parse).*config/i);
+  assert.match(output, /not logged in|codex login|missing (?:bearer|authentication|api key)|401 Unauthorized|network is unreachable|error sending request|connection (?:refused|failed)|dns error/i);
+}
 console.log('OK    codex exec accepted the application settings');
 
 const features = spawnSync('codex', [...codexBaseArgs(), 'features', 'list'], { cwd: folder, encoding: 'utf8', timeout: 20_000 });
