@@ -44,6 +44,7 @@ function openDatabase() {
 
 const opened = openDatabase();
 export const db = opened.handle;
+let inTransaction = false; // see transaction()
 
 const accountColumns = `
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -694,15 +695,20 @@ export function checkpoint() {
 
 export const now = () => new Date().toISOString();
 
+/** All of `fn` is saved, or nothing. Inside another transaction it is a part of that one, undone alone when it fails. */
 export function transaction(fn, mode = 'DEFERRED') {
-  db.exec(`BEGIN ${mode}`);
+  const part = inTransaction;
+  db.exec(part ? 'SAVEPOINT part' : `BEGIN ${mode}`);
+  inTransaction = true;
   try {
     const result = fn();
-    db.exec('COMMIT');
+    db.exec(part ? 'RELEASE part' : 'COMMIT');
     return result;
   } catch (err) {
-    db.exec('ROLLBACK');
+    db.exec(part ? 'ROLLBACK TO part; RELEASE part' : 'ROLLBACK');
     throw err;
+  } finally {
+    inTransaction = part;
   }
 }
 

@@ -21,7 +21,13 @@ Nothing else. The app downloads everything else it needs by itself the first tim
 
 ## The start page
 
-**Home** shows everything at a glance: which agents work now, the last 30 days in numbers, the agents linked to their latest results, and the hours worked each day. All of it is counted from the sessions on this app. Press a result to open its conversation. If your device is set to reduce motion, nothing on the page moves.
+**Home** is where work starts. Write what you want in the message box, choose the project (it remembers your last choice) and press Enter: it starts a new chat there. Below the box:
+
+- **Needs you** shows only what waits for you: agents that are not signed in, out of usage or out of credit, projects whose last session failed or reached a limit in the last 7 days, and messages that are held until you send them.
+- **Working now** shows the chats an agent works on at the moment.
+- **Your chats** lists the chats of all projects.
+
+The numbers (sessions, time and cost) are on the **Usage** page.
 
 ## Choosing an agent
 
@@ -90,7 +96,7 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 | Where | What you can do |
 | --- | --- |
 | **Left side** | Your projects, each with its conversations (newest first). **New chat** starts a fresh conversation. A **blue** dot means the agent is working there, a **red** one that something needs your attention. |
-| **Chat** | Type a message and press **Enter**: the agent works on it right away, and you watch its answer and its steps live. Scheduled sessions continue the same conversation. **Stop** ends the agent's work safely. Under each session: how long it took, which files changed, and **Undo: restore the folder to before this**. To clear old chats, press **Select chats** in the sidebar, tick chats, whole projects or **Select all**, then **Delete**. |
+| **Chat** | Type a message and press **Enter**: the agent works on it right away, and you watch its answer and its steps live. Scheduled sessions continue the same conversation. **Stop** ends the agent's work safely. Under each session: how long it took, which files changed, and **Undo: restore the folder to before this**. To clear old chats, press **Select chats** in the sidebar, tick chats, whole projects or **Select all**, then **Delete**. The list of all chats on the start page has **Select** and **Delete all** too. |
 | **Message queue** | While the agent works, just keep typing. Your messages wait in a list above the message box, and the agent gets them **one at a time**, each when it finishes its current reply. **Edit** (✎) puts a message back into the box, **✕** removes it. After **Stop** or a failed session, waiting messages are held until you press **Send** (or **Send all**). |
 | **Scheduled tasks** (bottom left) | Every project's schedule: switch it **on or off**, **Change schedule** (for example from every 30 minutes to every 2 hours), **Run now**. |
 | **Memory** tab | **Brief** (what to build), **Plan** (a checklist you can edit), **Progress** (one note per session), notes, search, history of every change. |

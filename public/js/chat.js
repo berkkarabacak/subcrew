@@ -795,8 +795,8 @@ async function loadComposerChoices() {
 }
 
 // Unsent text in the message box is kept in this browser, so a reload or a crash of the browser does not lose it. In the
-// web version only for the person signed in (drafts.js): signing out removes it.
-function loadDraft(key) {
+// web version only for the person signed in (drafts.js): signing out removes it. The start page's box uses it too.
+export function loadDraft(key) {
   if (key in state.drafts) return state.drafts[key];
   // The web version reads kept text only once this page knows it is this person's (not when /api/state failed).
   if (state.serverMode !== false && !mayKeepDrafts()) return '';
@@ -807,7 +807,7 @@ function loadDraft(key) {
   }
 }
 
-function saveDraft(key, text) {
+export function saveDraft(key, text) {
   state.drafts[key] = text;
   // ...and saves it only then: before that, or once someone else is signed in, it stays in this page only.
   if (state.serverMode !== false && !mayKeepDrafts()) return;

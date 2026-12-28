@@ -1,4 +1,4 @@
-// The start page: what GET /api/overview counts, the page's own wording, and the files its movement needs.
+// The start page (public/js/home.js): which rows "Needs you" and "Working now" show. And the files the sign-in page may load.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { removeFolder } from './fixtures/remove-folder.mjs';
+import { needsYou, workingNow, usableProjects } from '../public/js/home.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-overview-'));
@@ -15,98 +16,95 @@ process.env.RUNNER_PROJECTS_DIR = path.join(tmp, 'projects');
 process.env.RUNNER_SERVER = '';
 
 const { db } = await import('../src/db.js');
-const { createProject } = await import('../src/projects.js');
-const { overview, firstSentence } = await import('../src/overview.js');
 const { isOpenPath } = await import('../src/auth.js');
-const { liveLine, agentNote, dotCount, niceTop, chartHtml } = await import('../public/js/home.js');
 
 after(async () => {
   db.close();
   await removeFolder(tmp);
 });
 
+const NOW = Date.parse('2026-12-29T12:00:00Z');
 const HOUR = 3_600_000;
-const now = new Date();
-const addRun = (projectId, fields) => {
-  const run = {
-    trigger: 'chat', started_at: new Date(now - HOUR).toISOString(), ended_at: new Date(now - HOUR / 2).toISOString(), status: 'success',
-    duration_ms: HOUR / 2, turns: 4, cost_usd: null, summary: null, changed_files: null, agent: 'kimi', conversation_id: null, ...fields,
-  };
-  const keys = Object.keys(run);
-  db.prepare(`INSERT INTO runs(project_id, ${keys.join(', ')}) VALUES (?${', ?'.repeat(keys.length)})`).run(projectId, ...Object.values(run));
-};
+const ago = (hours) => new Date(NOW - hours * HOUR).toISOString();
+const ready = { codex: { installed: true, loggedIn: true }, kimi: { installed: true, loggedIn: true } };
+const settings = { has_api_key: true, openai_key_masked: 'x', openrouter_key_masked: 'x', auto_stand_in: true };
+const project = (id, status, fields = {}) => ({
+  id, name: `Project ${id}`, agent: 'kimi', sidebar_conversation_id: id * 10, queued: [],
+  last_run: status && { status, started_at: ago(3), ended_at: ago(2), conversation_id: id * 10 }, ...fields,
+});
+const needs = (fields) => needsYou({ agents: ready, settings, agentsAvailability: {}, counts: { kimi: 1 }, ...fields }, NOW);
 
-test('an app without work has every day and agent, and no results', () => {
-  const o = overview(now);
-  assert.equal(o.days.length, 30);
-  assert.ok(o.days.every((d) => d.sessions === 0 && d.hours === 0));
-  assert.deepEqual(o.agents.map((a) => a.agent).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openai', 'openrouter']);
-  assert.deepEqual(o.latest, []);
-  assert.deepEqual(o.working, []);
-  assert.deepEqual(o.totals, { sessions: 0, finished: 0, steps: 0, hours: 0, cost_usd: 0, projects: 0, all_projects: 0 });
+test('"Needs you" is empty while everything is fine', () => {
+  assert.deepEqual(needs({ projects: [] }), []);
+  assert.deepEqual(needs({ projects: [project(1, 'success'), project(2, null)] }), []);
 });
 
-test('it counts the sessions of the last 30 days, by agent and by day', () => {
-  const a = createProject({ name: 'Recipe box', folder: path.join(tmp, 'projects', 'a'), agent: 'kimi' });
-  const b = createProject({ name: 'Invoice reader', folder: path.join(tmp, 'projects', 'b'), agent: 'claude' });
-  addRun(a.id, { summary: 'An older result of the same project.' });
-  addRun(a.id, { summary: '**Added** the [search](https://x.test). It finds recipes by ingredient.', changed_files: '{"added":["a.js"],"changed":["b.js"],"removed":[]}' });
-  addRun(b.id, { agent: 'claude', status: 'failed', cost_usd: 1.25, duration_ms: HOUR });
-  addRun(b.id, { agent: 'claude', status: 'skipped' });
-  addRun(b.id, { agent: 'claude', started_at: new Date(now - 40 * 24 * HOUR).toISOString(), ended_at: new Date(now - 40 * 24 * HOUR).toISOString(), status: 'failed' });
-  addRun(a.id, { status: 'running', ended_at: null, duration_ms: null });
-
-  const o = overview(now);
-  assert.equal(o.totals.sessions, 4);
-  assert.equal(o.totals.finished, 2);
-  assert.equal(o.totals.hours, 3); // twice half an hour, one hour, and the hour so far of the running one
-  assert.equal(o.totals.cost_usd, 1.25);
-  assert.equal(o.totals.projects, 2);
-  assert.equal(o.days.reduce((sum, d) => sum + d.sessions, 0), 4);
-  assert.equal(o.agents.find((x) => x.agent === 'claude').sessions, 1);
-  assert.equal(o.latest.length, 1, 'one row per project: its newest result');
-  assert.equal(o.latest[0].summary, 'Added the search. It finds recipes by ingredient.');
-  assert.equal(o.latest[0].files, 2);
-  assert.deepEqual(o.working.map((w) => [w.project, w.agent]), [['Recipe box', 'kimi']]);
+test('it names projects whose last session failed or reached a limit, for 7 days, with a link to the chat', () => {
+  const ended = (hours) => ({ last_run: { status: 'failed', started_at: ago(hours + 1), ended_at: ago(hours), conversation_id: 30 } });
+  assert.deepEqual(needs({ projects: [project(1, 'failed'), project(2, 'limit_reached')] }).map((r) => [r.title, r.text, r.at, r.href]), [
+    ['Project 1', 'Last session failed', ago(2), '#/project/1/chat/10'],
+    ['Project 2', 'Last session reached a limit', ago(2), '#/project/2/chat/20'],
+  ]);
+  assert.equal(needs({ projects: [project(3, 'failed', ended(24 * 6))] }).length, 1);
+  assert.deepEqual(needs({ projects: [project(3, 'failed', ended(24 * 8))] }), []);
 });
 
-test('a result shows one plain sentence, or more while it says too little', () => {
-  assert.equal(firstSentence('## Done\n\n- Added `slots.mjs`. All 10 tests pass. The rest follows.'), 'Done Added slots.mjs. All 10 tests pass.');
-  assert.equal(firstSentence('The booking page now takes payments. All tests pass.'), 'The booking page now takes payments.');
-  assert.equal(firstSentence(null), '');
-  assert.equal(firstSentence('a'.repeat(300)).length, 170);
+test('it leaves out what waits for nobody', () => {
+  assert.deepEqual(needs({ projects: [
+    project(1, 'stopped'), // stopped by hand
+    project(2, 'interrupted'), // the app continues it
+    project(3, 'failed', { active_run_id: 9 }), // already at work again
+    project(4, 'failed', { queued: [{ held_reason: null }] }), // the next message starts by itself
+    project(5, 'failed', { queued: [{ held_reason: 'Waiting for Kimi: out of usage until today 21:00.' }] }), // so does this one
+    project(6, 'failed', { sidebar_conversation_id: null }), // its chat was deleted
+    project(7, 'failed', { sidebar_conversation_id: 71 }), // the same, and another chat is left
+    project(8, 'failed', { run_blocked_reason: 'This agent is retired.' }),
+  ] }), []);
 });
 
-test('the page says what happens now in plain words', () => {
-  assert.equal(liveLine({ working: [], latest: [] }), 'Ready for the first project');
-  assert.equal(liveLine({ working: [{ agent_label: 'Kimi', project: 'Recipe box' }], latest: [] }), 'Kimi is working on Recipe box');
-  assert.equal(liveLine({ working: [{}, {}], latest: [] }), '2 agents are working right now');
-  assert.match(liveLine({ working: [], latest: [{ ended_at: new Date().toISOString() }] }), /^All quiet now\. The last result came in /);
-  assert.deepEqual(agentNote({ available: true, sessions: 1, hours: 0.2 }), ['ready', '<1 h', ' · 1 session']);
-  assert.deepEqual(agentNote({ available: true, sessions: 0, hours: 0 }), ['ready', 'Ready']);
-  assert.equal(agentNote({ available: false, reason: 'credit' })[1], 'Out of credit');
-  assert.match(agentNote({ available: false, reason: 'usage', until: new Date(Date.now() + HOUR).toISOString() })[1], /^Resting until /);
-  assert.equal(agentNote({ available: false, reason: 'usage', until: null }, true)[1], 'Working now');
+test('it counts held messages, on the same row as a failed session', () => {
+  const held = { held_reason: 'Held because the previous session failed.' };
+  assert.deepEqual(needs({ projects: [project(1, 'success', { queued: [held] }), project(2, 'failed', { queued: [held, held] })] }).map((r) => [r.text, r.at]), [
+    ['1 message waits for you to send it', null],
+    ['Last session failed · 2 messages wait for you to send them', ago(2)],
+  ]);
 });
 
-test('dots and the chart follow the real hours', () => {
-  assert.deepEqual([dotCount(0, 10), dotCount(0.1, 10), dotCount(5, 10), dotCount(10, 10), dotCount(3, 0)], [0, 1, 4, 7, 0]);
-  assert.deepEqual([niceTop(0), niceTop(5), niceTop(9.4), niceTop(250)], [1, 6, 12, 300]);
+test('an agent that cannot work comes first, and only when it has work', () => {
+  const availability = { codex: { agent: 'codex', available: false, reason: 'cap', until: '2027-01-01T00:00:00Z', projects: 2, takes_new_work_instead: 'kimi' } };
+  const rows = needs({
+    projects: [project(1, 'failed', { agent: 'claude' })],
+    agents: { ...ready, kimi: { installed: true, loggedIn: false }, antigravity: { installed: false } },
+    settings: { ...settings, has_api_key: false }, agentsAvailability: availability, counts: { kimi: 1, claude: 1, codex: 2 },
+  });
+  assert.deepEqual(rows.map((r) => [r.title, r.href]), [
+    ['ChatGPT', '#/settings/chatgpt/monthly-cap'], ['Kimi', '#/settings/kimi'], ['Claude', '#/settings/claude'], ['Project 1', '#/project/1/chat/10'],
+  ]);
+  assert.match(rows[0].text, /^reached its monthly cap until .+\. Kimi takes its new work until then\.$/);
+  assert.equal(rows[1].text, 'is not signed in.');
+  assert.equal(rows[2].text, 'has no API key.');
 });
 
-test('a day without work has no bar: the chart uses no class name that the app styles elsewhere', () => {
-  const day = (hours, i) => ({ day: `2026-12-${String(i + 1).padStart(2, '0')}`, sessions: hours ? 1 : 0, hours });
-  const html = chartHtml(Array.from({ length: 30 }, (_, i) => day(i % 15 ? 3 : 0, i)));
-  assert.equal(html.match(/class="is-quiet"/g).length, 2);
-  const styles = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8');
-  for (const [, names] of html.matchAll(/class="([^"]*)"/g)) {
-    for (const name of names.split(/\s+/).filter((n) => n && n !== 'sr-only')) {
-      assert.doesNotMatch(styles, new RegExp(`^\\.${name}\\s*[,{]`, 'm'), name);
-    }
-  }
+test('while an agent is out, its row stands for the failed sessions of its projects', () => {
+  const kimi = { agent: 'kimi', available: false, reason: 'usage', until: null, until_known: false, projects: 2 };
+  assert.deepEqual(needs({ projects: [project(1, 'failed'), project(2, 'failed')], agentsAvailability: { kimi } }).map((r) => r.title), ['Kimi']);
 });
 
-test('the sign-in page may load every file its movement needs, and nothing else opens with it', () => {
+test('"Working now" links to the chat the agent is in', () => {
+  const busy = project(1, 'running', { active_run_id: 5, active_conversation_id: 12 });
+  const chats = { 1: [{ id: 11, title: 'Old' }, { id: 12, title: 'Paint the fence' }] };
+  assert.deepEqual(workingNow([busy, project(2, 'success')], chats).map((r) => [r.title, r.text, r.at, r.href]), [
+    ['Project 1', 'Paint the fence', ago(3), '#/project/1/chat/12'],
+  ]);
+  assert.equal(workingNow([{ ...busy, active_conversation_id: null }])[0].href, '#/project/1');
+});
+
+test('the project picker offers what can take work, the latest activity first', () => {
+  const list = [project(1, 'success', { last_run: { status: 'success', ended_at: ago(9) } }), project(2, 'success'), project(3, 'success', { run_blocked_reason: 'Retired.' })];
+  assert.deepEqual(usableProjects(list).map((p) => p.id), [2, 1]);
+});
+
+test('the sign-in page may load every file its moving colours need, and nothing else opens with it', () => {
   const served = { '/vendor/paper-shaders/': 'node_modules/@paper-design/shaders/dist/', '/js/': 'public/js/' };
   const fileOf = (url) => {
     const [prefix, dir] = Object.entries(served).find(([start]) => url.startsWith(start));
@@ -121,7 +119,7 @@ test('the sign-in page may load every file its movement needs, and nothing else 
     for (const [, target] of source.matchAll(/^import\s[^;]*?from\s*["'](\.[^"']+)["']/gm)) walk(new URL(target, `http://x${url}`).pathname);
   };
   for (const url of ['/js/login.js', '/js/colours.js', '/vendor/paper-shaders/shader-mount.js', '/vendor/paper-shaders/shaders/mesh-gradient.js']) walk(url);
-  for (const url of ['/js/home.js', '/js/motion.js', '/home.css', '/vendor/number-flow/index.mjs', '/vendor/paper-shaders/index.js', '/api/overview']) {
+  for (const url of ['/js/home.js', '/js/motion.js', '/home.css', '/vendor/paper-shaders/index.js']) {
     assert.equal(isOpenPath('GET', url), false, url);
   }
 });

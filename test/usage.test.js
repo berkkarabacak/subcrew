@@ -192,12 +192,10 @@ test('the Usage route returns the same grouped data for every period', async () 
   assert.equal((await call('/api/usage?period=week')).status, 400);
 });
 
-test('the start page and the sidebar each need one request', async () => {
+test('the sidebar loads the chats of many projects with one request', async () => {
   const get = async (url) => (await call(url)).json;
-  const start = await get('/api/overview');
-  assert.equal(start.days.length, 30);
-  assert.ok(start.totals.sessions > 0);
   const projects = await get('/api/projects');
+  for (const { last_run: last } of projects) assert.ok(!last || 'conversation_id' in last, 'the start page needs the chat of the last session');
   const ids = projects.slice(0, 2).map((p) => p.id);
   const chats = await get(`/api/sidebar-conversations?projects=${ids.join(',')},999999,nonsense`);
   assert.deepEqual(Object.keys(chats).map(Number).sort((x, y) => x - y), [...ids].sort((x, y) => x - y));

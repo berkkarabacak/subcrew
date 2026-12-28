@@ -1,5 +1,5 @@
-// The colours that drift behind the start page and the sign-in page (Paper Shaders). The sign-in page loads this file
-// before anyone has signed in, so it needs nothing but itself and the open files named in src/auth.js.
+// The colours that drift beside the sign-in form (Paper Shaders). The sign-in page loads this file before anyone has
+// signed in, so it needs nothing but itself and the open files named in src/auth.js.
 
 const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
 export const reducedMotion = () => Boolean(still?.matches);
