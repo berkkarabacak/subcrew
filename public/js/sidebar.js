@@ -19,7 +19,7 @@ function activityOf(project) {
   return project.last_run?.ended_at ?? project.last_run?.started_at ?? project.created_at ?? '';
 }
 
-const failedSessions = {
+export const failedSessions = {
   failed: 'Last session failed',
   stopped: 'Last session stopped',
   limit_reached: 'Last session reached a limit',

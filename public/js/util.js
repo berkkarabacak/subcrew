@@ -117,7 +117,8 @@ export const timeAgo = (iso) => {
   if (diff < 60) return 'just now';
   if (diff < 3600) return `${Math.round(diff / 60)} min ago`;
   if (diff < 86400) return `${Math.round(diff / 3600)} h ago`;
-  return `${Math.round(diff / 86400)} days ago`;
+  const days = Math.round(diff / 86400);
+  return `${days} ${days === 1 ? 'day' : 'days'} ago`;
 };
 const AGENT_LABELS = Object.fromEntries(AGENTS.map(({ id, label }) => [id, label]));
 const agentClass = (agent) => agent === 'gemini' ? 'retired' : Object.hasOwn(AGENT_LABELS, agent) ? agent : 'claude';
