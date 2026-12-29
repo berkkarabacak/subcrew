@@ -72,7 +72,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.3.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.4.0"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
