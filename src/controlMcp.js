@@ -47,7 +47,7 @@ import {
 } from './publicApi.js';
 // feat/activity-log: the activity report and each session's timing.
 import { activityReport, ACTIVITY_PERIODS } from './dailyStats.js';
-import { sessionTiming } from './activity.js';
+import { runStepTimes, sessionTiming, testResults } from './activity.js';
 
 // Claude Code gives up on a call after 5 minutes without a progress notification (keep-alives do not count), and
 // Claude's desktop and web apps after 240 seconds. Progress is only possible when the client asks for it, so longer
@@ -102,6 +102,7 @@ const waitField = z
     `How long to wait, in seconds (default ${DEFAULT_WAIT}, at most ${MAX_WAIT}; at most ${SILENT_MAX_WAIT} for a client that asks for no progress notifications). Set to 0 to get the current status immediately. When the time is up, the agent keeps working and you can follow its ticket with wait_for_reply.`
   );
 const waitMode = z.enum(['any', 'all']).default('any').describe('Return when any ticket finishes, or wait for all tickets. Either mode returns when the time is up.');
+const replyDetail = z.boolean().optional().describe('Include changed file lists, timing, steps and message details (default false).');
 const messageFields = {
   project: projectRef,
   message: z.string().min(1).max(MAX_MESSAGE_LENGTH),
@@ -188,26 +189,32 @@ const runLogs = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE ru
 const firstUserSeq = db.prepare("SELECT MIN(seq) AS seq FROM run_logs WHERE run_id = ? AND type = 'user'");
 
 /** What a caller wants to know about a session (one run of an agent). */
-function sessionFacts(run, helpers) {
-  const by = { started_by: attributionText(run) };
+function sessionFacts(run, helpers, detail = true, logs) {
+  const by = detail ? { started_by: attributionText(run) } : {};
   if (run.status === 'running') return { id: run.id, status: 'still running', conversation_id: run.conversation_id ?? undefined, ...by };
   const row = helpers.runRow(run);
-  return drop({
+  const facts = drop({
     id: run.id,
     status: outcome(run.status),
     ...by,
     conversation_id: run.conversation_id,
-    duration_seconds: row.duration_ms == null ? undefined : Math.round(row.duration_ms / 1000),
-    steps: row.turns,
-    cost_usd: isSubscription(row.agent) ? undefined : row.cost_usd,
-    files_changed: filesChanged(row.changed_files),
+    ...(detail && {
+      duration_seconds: row.duration_ms == null ? undefined : Math.round(row.duration_ms / 1000),
+      steps: row.turns,
+      cost_usd: isSubscription(row.agent) ? undefined : row.cost_usd,
+      files_changed: filesChanged(row.changed_files),
+      timing: sessionTiming(run),
+    }),
     github: row.github ?? undefined,
     error: row.status === 'success' ? undefined : row.error,
     next: nextAfter(row),
-    // feat/activity-log: how the session spent its time, and why it ended.
-    timing: sessionTiming(run),
     end_reason: run.end_reason,
   });
+  if (!logs) return facts;
+  return {
+    ...facts, ...testResults(runStepTimes(run.id), logs), changed_count: row.changed_count,
+    input_tokens: row.input_tokens, cached_tokens: row.cached_tokens, output_tokens: row.output_tokens,
+  };
 }
 
 /**
@@ -289,10 +296,11 @@ const unknownTicket = (ticket) => `Unknown ticket "${ticket}". Call wait_for_rep
 function ticketTurn(runId, seq) {
   let run = getRun.get(runId);
   while (run) {
-    const turn = turnAfter(runLogs.all(run.id), seq);
-    if (run.status !== 'interrupted' || turn.answered) return { run, ...turn };
+    const logs = runLogs.all(run.id);
+    const turn = turnAfter(logs, seq);
+    if (run.status !== 'interrupted' || turn.answered) return { run, logs, ...turn };
     const next = restartedRun(run.id, seq);
-    if (!next) return { run, ...turn };
+    if (!next) return { run, logs, ...turn };
     run = getRun.get(next);
     seq = 0;
   }
@@ -303,7 +311,7 @@ function ticketTurn(runId, seq) {
  * Where the work behind a ticket stands. state "final": nothing changes any more without the caller doing something;
  * "settling": the reply is complete, but the session is still finishing; "waiting": the agent is not done yet.
  */
-function checkTicket(t, helpers) {
+function checkTicket(t, helpers, detail) {
   // feat/agent-stand-in: a request cut off by a usage limit moves to a new queue item (runner.js requeueAfterOutage
   // points its tickets there), also while a call waits on it: read where the ticket points now, every time.
   if (t.id) t = getTicket.get(t.id) ?? t;
@@ -314,7 +322,8 @@ function checkTicket(t, helpers) {
   const follow = t.id ? `Call wait_for_reply with ticket "${t.id}".` : `Call wait_for_reply with project ${p.id} again.`;
   const waiting = (data) => ({
     state: 'waiting',
-    data: drop({ ...base, ...data, ticket: t.id, next: data.next ? `${data.next} ${follow}` : follow }),
+    data: drop({ ...base, ...data, latest_message: detail ? data.latest_message : clip(data.latest_message, 240),
+      ticket: t.id, next: data.next ? `${data.next} ${follow}` : follow }),
   });
 
   if (t.kind === 'message') {
@@ -329,16 +338,15 @@ function checkTicket(t, helpers) {
       }
       if (run.status === 'interrupted' && !answered) return waiting({ status: 'working', ...progress, note: run.error });
       if (answered || run.status !== 'running') {
-        const earlierNote = earlierMessages('reply', earlier);
+        const earlierNote = earlierMessages('reply', detail && earlier);
         const data = drop({
           ...base,
           status: answered ? 'done' : outcome(run.status),
           reply: reply || (answered ? '(the agent gave no text reply)' : undefined),
           ...earlierNote,
           ...standInFacts(p, run, earlierNote.note),
-          tool_calls: toolCalls || undefined,
-          notes,
-          session: sessionFacts(run, helpers),
+          ...(detail && { tool_calls: toolCalls || undefined, notes }),
+          session: sessionFacts(run, helpers, detail, found.logs),
         });
         return { state: answered && run.status === 'running' && !more ? 'settling' : 'final', data };
       }
@@ -379,7 +387,7 @@ function checkTicket(t, helpers) {
       return waiting({ status: 'working', tool_calls_so_far: toolCalls, latest_message: clip(turn.filter((l) => l.type === 'assistant').at(-1)?.content, 2000), note: run.error });
     }
     if (run.status === 'running') {
-      const logs = runLogs.all(run.id);
+      const { logs } = found;
       return waiting({
         status: 'working',
         latest_message: clip(logs.filter((l) => l.type === 'assistant').at(-1)?.content, 2000),
@@ -390,8 +398,8 @@ function checkTicket(t, helpers) {
     // An agent's summary is only its very last text (Kimi's maybe just the last piece of it): the log comes first.
     const { reply, earlier } = describeTurn(turn);
     const status = run.status === 'interrupted' && answered ? 'done' : outcome(run.status);
-    const earlierNote = earlierMessages('reply', earlier);
-    return final({ status, reply: reply || run.summary || '(no text reply)', ...earlierNote, ...standInFacts(p, run, earlierNote.note), session: sessionFacts(run, helpers) });
+    const earlierNote = earlierMessages('reply', detail && earlier);
+    return final({ status, reply: reply || run.summary || '(no text reply)', ...earlierNote, ...standInFacts(p, run, earlierNote.note), session: sessionFacts(run, helpers, detail, found.logs) });
   }
 
   // "idle": the project's agent, until it has nothing left to do.
@@ -414,16 +422,16 @@ function checkTicket(t, helpers) {
   const lastMessage = logs.filter((l) => l.type === 'user').at(-1);
   const { reply, earlier } = describeTurn(lastMessage ? turnAfter(logs, lastMessage.seq).turn : firstTurn(logs));
   // As in a reply: the last session done by another agent says so (agent, note); the notes add up.
-  const earlierNote = earlierMessages('last_reply', earlier);
+  const earlierNote = earlierMessages('last_reply', detail && earlier);
   const byOther = standInFacts(p, last, earlierNote.note);
   const forLater = waitingForAgentCount(p, forAgent);
   return final({
     status: 'idle',
-    last_message: clip(lastMessage?.content ?? restartRequest(last), 2000),
+    last_message: detail ? clip(lastMessage?.content ?? restartRequest(last), 2000) : undefined,
     last_reply: reply || last.summary || logs.filter((l) => l.type === 'assistant').at(-1)?.content,
     ...earlierNote,
     ...byOther,
-    session: sessionFacts(last, helpers),
+    session: sessionFacts(last, helpers, detail, logs),
     held_messages: queue.filter((m) => m.held_reason && !m.held_reason.startsWith(HELD_WAITING_PREFIX)).length || undefined,
     ...forLater,
     note: [byOther.note, forLater.note].filter(Boolean).join(' ') || undefined,
@@ -501,7 +509,7 @@ function progressText(data) {
  * feat/idle-projects: `check(ticket, helpers)` says where an entry stands (default checkTicket); wait_for_idle gives
  * its own (checkIdle).
  */
-async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProgress, { returnWhenParked = false, check: checkEntry = checkTicket } = {}) {
+async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProgress, { returnWhenParked = false, check: checkEntry = checkTicket, detail = false } = {}) {
   const token = extra?._meta?.progressToken;
   const asked = clampWait(seconds);
   const allowed = token === undefined ? Math.min(asked, SILENT_MAX_WAIT) : asked;
@@ -516,7 +524,7 @@ async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProg
     const at = Date.now();
     let wakeAt = deadline;
     const checks = tickets.map((t, i) => {
-      const check = checkEntry(t, helpers);
+      const check = checkEntry(t, helpers, detail);
       if (check.state !== 'settling') return check;
       settleUntil[i] ??= at + SETTLE_MS;
       if (at >= settleUntil[i]) return { ...check, state: 'final' };
@@ -699,14 +707,25 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'status',
-    "Each agent's readiness and credits (how much it has left, when it refills, and how sure that is), the task levels with suggested_order (the agents to use now, best first, each with why), which projects are working now and how many have nothing to do. Compact by default; detail: true adds every model list, the idle projects (idle_projects), the projects that keep going, monthly spending and the stuck check.",
+    "Agent readiness, remaining credits, suggested_order by task level, active projects and idle count. Use detail for credit sources, ranking reasons and full lists.",
     {
-      detail: z.boolean().optional().describe('Everything, as status answered before: every model list (OpenRouter has hundreds), idle_projects, keep_going, spending and the stuck check (default false)'),
+      detail: z.boolean().optional().describe('Add credit sources, ranking reasons, model lists, start times, idle_projects, keep_going, spending and the stuck check.'),
       models: z.boolean().optional().describe('Only add the model lists (and Antigravity thinking levels) to the compact answer (default false)'),
     },
     async ({ detail, models } = {}) => {
       const status = await statusFacts({ includeTaskLevels: true, detail: Boolean(detail), models: Boolean(models) });
       if (!helpers.owner) delete status.picture_jobs;
+      if (!detail) {
+        for (const agent of Object.keys(AGENTS)) {
+          if (status[agent]?.credits) delete status[agent].credits.source;
+        }
+        for (const level of Object.values(status.task_levels)) {
+          level.suggested_order = level.suggested_order.map(({ agent }) => ({ agent }));
+        }
+        status.not_suggested = status.not_suggested?.map(({ agent }) => ({ agent }));
+        status.working_now = status.working_now.map(({ id, name }) => ({ id, name }));
+        status.more = 'Use detail: true for credit sources, ranking reasons and full lists.';
+      }
       return status;
     },
     readOnly
@@ -896,18 +915,18 @@ function buildServer(helpers, viewOnly) {
   tool(
     'send_message',
     "Sends a message to a project's agent (a task, an answer to its question, a follow-up) and waits for its reply. It continues the project's current conversation unless new_chat is true. If the agent is busy, the message waits in its queue and is handed over in order. If the reply is not there within wait_seconds, you get a ticket for wait_for_reply.",
-    { ...messageFields, wait_seconds: waitField },
-    async ({ project, wait_seconds, ...message }, extra) => {
+    { ...messageFields, wait_seconds: waitField, detail: replyDetail },
+    async ({ project, wait_seconds, detail, ...message }, extra) => {
       const t = await sendMessageTicket(resolveProject(project), message, helpers);
-      return waitFor(t, wait_seconds, extra, helpers, { returnWhenParked: true });
+      return waitFor(t, wait_seconds, extra, helpers, { returnWhenParked: true, detail });
     }
   );
 
   tool(
     'send_to_projects',
     'Sends messages to up to 10 projects using the same queue rules as send_message. Results are in input order, including full replies for finished tickets and an error for each message that could not be sent. Pass still_waiting to wait_for_reply to keep waiting.',
-    { messages: z.array(z.object(messageFields)).min(1).max(10), wait_seconds: waitField, wait_for: waitMode },
-    async ({ messages, wait_seconds, wait_for }, extra) => {
+    { messages: z.array(z.object(messageFields)).min(1).max(10), wait_seconds: waitField, wait_for: waitMode, detail: replyDetail },
+    async ({ messages, wait_seconds, wait_for, detail }, extra) => {
       // Check readiness in parallel across projects, while keeping messages to the same project in order.
       const pending = new Map();
       const entries = await Promise.all(messages.map(({ project, ...message }) => {
@@ -923,26 +942,26 @@ function buildServer(helpers, viewOnly) {
         pending.set(p.id, sent);
         return sent;
       }));
-      return waitForBatch(entries, wait_seconds, wait_for, extra, helpers, { returnWhenParked: true });
+      return waitForBatch(entries, wait_seconds, wait_for, extra, helpers, { returnWhenParked: true, detail });
     }
   );
 
   tool(
     'wait_for_reply',
     "Waits for one ticket or a list of up to 10 tickets, including after an app restart. With a list, results are in input order and still_waiting holds the tickets to follow. You can also give the project to wait until its agent has nothing left to do and see its last reply.",
-    { ticket: z.string().optional(), tickets: z.array(z.string()).max(10).optional(), project: projectRef.optional(), wait_seconds: waitField, wait_for: waitMode },
-    async ({ ticket, tickets, project, wait_seconds, wait_for }, extra) => {
+    { ticket: z.string().optional(), tickets: z.array(z.string()).max(10).optional(), project: projectRef.optional(), wait_seconds: waitField, wait_for: waitMode, detail: replyDetail },
+    async ({ ticket, tickets, project, wait_seconds, wait_for, detail }, extra) => {
       if (tickets) {
         const entries = tickets.map((id) => getTicket.get(id.trim()) ?? { ticket: id, error: unknownTicket(id) });
-        return waitForBatch(entries, wait_seconds, wait_for, extra, helpers);
+        return waitForBatch(entries, wait_seconds, wait_for, extra, helpers, { detail });
       }
       if (ticket?.trim()) {
         const t = getTicket.get(ticket.trim());
         if (!t) throw new Error(unknownTicket(ticket));
-        return waitFor(t, wait_seconds, extra, helpers);
+        return waitFor(t, wait_seconds, extra, helpers, { detail });
       }
       if (project == null) throw new Error('Give the ticket or tickets you got, or the project.');
-      return waitFor({ kind: 'idle', projectId: resolveProject(project).id }, wait_seconds, extra, helpers);
+      return waitFor({ kind: 'idle', projectId: resolveProject(project).id }, wait_seconds, extra, helpers, { detail });
     },
     readOnly
   );
@@ -1049,7 +1068,7 @@ function buildServer(helpers, viewOnly) {
         });
       }
       console.log(`Claude Code started a session on the project "${p.name}".`);
-      return waitFor(newTicket({ kind: 'run', projectId: p.id, runId: r.runId }), wait_seconds, extra, helpers);
+      return waitFor(newTicket({ kind: 'run', projectId: p.id, runId: r.runId }), wait_seconds, extra, helpers, { detail: true });
     }
   );
 

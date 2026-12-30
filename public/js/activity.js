@@ -155,7 +155,20 @@ export function longestSteps(run, count = 3) {
     .slice(0, count);
 }
 
-/** A session page's header: total, waited in the queue, setup, tools, tests, thinking, and the longest steps. */
+export const tokenCount = (value) => Number.isFinite(value) ? Math.round(value).toLocaleString('en-US') : 'unknown';
+
+/** Cached reads are already part of input. Reasoning is already part of output. */
+export function tokenFacts(row) {
+  const input = row.input_per_step ?? (row.turns > 0 && row.input_tokens != null ? row.input_tokens / row.turns : null);
+  const share = row.cached_share ?? (row.input_tokens > 0 && row.cached_tokens != null ? row.cached_tokens / row.input_tokens : null);
+  return [
+    ['Input tokens per step', tokenCount(input)],
+    ['Cached input', share == null ? 'unknown' : `${Math.round(share * 1000) / 10}%`],
+    ['Output tokens', tokenCount(row.output_tokens)],
+  ];
+}
+
+/** A session page's timing, token use and longest steps. */
 export function runTimingHtml(run) {
   const facts = [
     ['Total', run.status === 'running' ? 'Still working' : run.duration_ms == null ? null : fmtDuration(run.duration_ms)],
@@ -164,6 +177,7 @@ export function runTimingHtml(run) {
     ['Tools', run.tool_ms, 'Commands, edits, reads and other tools, tests included'],
     ['Tests', run.test_ms],
     ['Thinking', run.thinking_ms],
+    ...tokenFacts(run),
   ].filter(([, value]) => value != null)
     .map(([label, value, title]) => `<div${title ? ` title="${esc(title)}"` : ''}><dt>${esc(label)}</dt><dd>${esc(typeof value === 'number' ? fmtDuration(value) : value)}</dd></div>`);
   const lines = new Map((run.logs ?? []).map((e) => [Number(e.seq), e]));

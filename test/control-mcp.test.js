@@ -246,7 +246,8 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.equal(Object.hasOwn(status, 'gemini'), false);
   for (const level of Object.keys(status.task_levels)) {
     assert.ok(Array.isArray(status.task_levels[level].suggested_order), level);
-    assert.ok(status.task_levels[level].suggested_order.every((entry) => entry.agent && entry.why), level);
+    assert.deepEqual(status.task_levels[level].suggested_order, full.task_levels[level].suggested_order.map(({ agent }) => ({ agent })));
+    assert.ok(full.task_levels[level].suggested_order.every((entry) => entry.agent && entry.why), level);
     delete status.task_levels[level].suggested_order;
   }
   // effective_agent: who a new project at this level gets now; backup_ready: whether its backup could take over.
@@ -273,13 +274,15 @@ test('a project is made, and a message gets its reply in the same call', async (
   assert.ok(badModel.isError);
   assert.match(badModel.text, /There is no kimi model "gpt-9"\. Available: .*kimi-code\/k3/);
 
-  const r = await tool('send_message', { project: projectId, message: '[fake:echo] hello there' });
+  const r = await tool('send_message', { project: projectId, message: '[fake:echo] hello there', detail: true });
   assert.equal(r.status, 'done');
   assert.match(r.reply, /^Echo \d+: hello there$/);
   assert.equal(r.earlier_messages, undefined, 'a plain answer is all reply');
   assert.equal(r.note, undefined);
   assert.equal(r.session.status, 'done', 'the session had ended, so its facts are final');
   assert.equal(r.session.files_changed, 'none');
+  assert.equal(r.session.changed_count, 0);
+  assert.equal(r.session.input_tokens, null);
   // feat/activity-log: how the session spent its time, and why it ended.
   assert.equal(r.session.end_reason, 'success');
   for (const part of ['setup_s', 'tool_s', 'thinking_s', 'model_s', 'test_s']) assert.equal(typeof r.session.timing?.[part], 'number', `${part}: ${JSON.stringify(r.session.timing)}`);
@@ -330,7 +333,8 @@ test('messages sent while the agent works wait in its queue, and each one gets i
 
   const idle = await tool('wait_for_reply', { project: projectId, wait_seconds: 30 });
   assert.equal(idle.status, 'idle', 'without a ticket: waits until the agent is free');
-  assert.equal(idle.last_message, '[fake:echo] again');
+  assert.equal(idle.last_message, undefined);
+  assert.equal((await tool('wait_for_reply', { project: projectId, detail: true })).last_message, '[fake:echo] again');
   assert.equal(idle.last_reply, r3.reply);
 });
 
@@ -452,7 +456,7 @@ test('a wait without progress notifications that the server cuts short says so, 
 });
 
 test("the agent's work can be checked (files, memory, conversation) and undone", async () => {
-  const build = await tool('send_message', { project: projectId, message: 'Please build the home page' });
+  const build = await tool('send_message', { project: projectId, message: 'Please build the home page', detail: true });
   assert.equal(build.status, 'done');
   assert.equal(build.reply, 'Done: wrote hello.txt and recorded progress.', 'only its final message, not "Checking memory first."');
   assert.equal(build.earlier_messages, 1);
@@ -576,7 +580,7 @@ test('steps and minutes per session: set when a project is made, changed later; 
 
   // 0: no limit. 100 different steps, twice the app's default, are not stopped...
   assert.deepEqual((await tool('set_limits', { project: made.id, steps: 0, minutes: 0 })).limits_per_session, { steps: 'no limit', minutes: 'no limit' });
-  const long = await tool('send_message', { project: made.id, message: 'Many steps. [fake:many]', wait_seconds: 60 });
+  const long = await tool('send_message', { project: made.id, message: 'Many steps. [fake:many]', wait_seconds: 60, detail: true });
   assert.equal(long.status, 'done', JSON.stringify(long));
   assert.ok(long.session.steps >= 100, `all the steps: ${long.session.steps}`);
   // ...but an agent that does the same thing over and over is stopped as stuck, and the reply says what to do.
@@ -622,8 +626,20 @@ test('ChatGPT (codex) projects: made with a model and reasoning level, and their
   const built = await tool('send_message', { project: made.id, message: 'Please build the page' });
   assert.equal(built.status, 'done', JSON.stringify(built));
   assert.equal(built.reply, 'Done: wrote hello.txt and recorded progress.', 'its final message, after the to-do list and the progress note');
-  assert.equal(built.earlier_messages, 1);
-  assert.deepEqual(built.session.files_changed.added, ['hello.txt']);
+  assert.equal(built.session.changed_count, 1);
+  assert.equal(built.session.test_outcome, 'failed');
+  assert.deepEqual([built.session.input_tokens, built.session.cached_tokens, built.session.output_tokens], [1200, 100, 80]);
+  assert.equal(built.earlier_messages, undefined);
+  for (const key of ['files_changed', 'timing', 'duration_seconds', 'steps']) assert.equal(built.session[key], undefined);
+  const detailed = await tool('wait_for_reply', { ticket: built.ticket, detail: true });
+  assert.equal(detailed.earlier_messages, 1);
+  assert.deepEqual(detailed.session.files_changed.added, ['hello.txt']);
+  assert.ok(detailed.session.timing);
+  const compact = await tool('wait_for_reply', { tickets: [built.ticket] });
+  assert.deepEqual(compact.results[0].session, built.session);
+  const batch = await tool('send_to_projects', { messages: [{ project: made.id, message: '[fake:activity] [fake:long-report]' }], detail: true });
+  assert.equal(batch.results[0].session.test_outcome, 'passed');
+  assert.ok(batch.results[0].session.timing);
   assert.equal(built.session.conversation_id, hello.session.conversation_id, 'the same conversation continues');
 });
 
@@ -632,14 +648,14 @@ test("a reply is only the agent's final message, and get_conversation keeps ever
   // reaches the stand-in in every prompt, also on the standing task.
   const made = await tool('create_project', { name: 'Sum Orbit', agent: 'kimi', brief: 'A small number game on one page. [fake:chatty]' });
   const answer = '## Sum Orbit\n\nPick the moons that add up to the target.\n\n**Files made**\n- game.html';
-  const built = await tool('send_message', { project: made.id, message: 'Build the game.' });
+  const built = await tool('send_message', { project: made.id, message: 'Build the game.', detail: true });
   assert.equal(built.status, 'done', JSON.stringify(built));
   assert.equal(built.reply, answer, 'not the words it said while it worked, and the progress note after the answer does not hide it');
   assert.equal(built.earlier_messages, 2);
   assert.match(built.note, /^reply is only the agent's final message\. get_conversation shows the whole turn/);
   assert.equal(built.tool_calls, 3, 'two steps and the progress note');
 
-  const idle = await tool('wait_for_reply', { project: made.id, wait_seconds: 30 });
+  const idle = await tool('wait_for_reply', { project: made.id, wait_seconds: 30, detail: true });
   assert.equal(idle.status, 'idle');
   assert.equal(idle.last_reply, answer);
   assert.equal(idle.earlier_messages, 2);
@@ -1085,7 +1101,7 @@ test('web MCP work keeps the access token name and id, and MCP status and conver
 
   const started = await use('send_message', { project: created.id, message: '[fake:slow] token attribution', wait_seconds: 0 });
   assert.equal(started.status, 'working');
-  const status = await use('status', {});
+  const status = await use('status', { detail: true });
   const working = status.working_now.find((row) => row.id === created.id);
   assert.equal(working.started_by, "Ayse's workstation");
   assert.ok(working.started_at);
@@ -1390,7 +1406,7 @@ test('OAuth tokens enforce read and write scopes, resource binding, code checks,
   const sent = await oauthTool(write, 'send_to_projects', { messages: [{ project, message: '[fake:answer]' }], wait_seconds: 0 });
   const { still_waiting: tickets } = JSON.parse(sent.content[0].text);
   assert.equal(tickets.length, 1);
-  const followed = await oauthTool(read, 'wait_for_reply', { tickets, wait_seconds: 30 });
+  const followed = await oauthTool(read, 'wait_for_reply', { tickets, wait_seconds: 30, detail: true });
   const batch = JSON.parse(followed.content[0].text);
   assert.equal(batch.results[0].status, 'done');
   assert.equal(batch.results[0].session.started_by, 'Fake <Claude>');
@@ -1916,7 +1932,7 @@ test('Kimi Code CLI quits while it works on a message handed over: its ticket sa
   const built = await tool('wait_for_reply', { ticket: first.ticket, wait_seconds: 60 });
   assert.equal(built.status, 'done', JSON.stringify(built));
 
-  const quit = await tool('wait_for_reply', { ticket: report.ticket, wait_seconds: 60 });
+  const quit = await tool('wait_for_reply', { ticket: report.ticket, wait_seconds: 60, detail: true });
   assert.equal(quit.status, 'failed', JSON.stringify(quit));
   assert.equal(quit.session.id, built.session.id, 'the session that had it');
   assert.equal(quit.session.status, 'failed');
@@ -1934,7 +1950,11 @@ test('ChatGPT reports what it has left, status suggests it first, and create_pro
   const reply = await tool('send_message', { project: made.id, message: 'Check. [fake:rate-limits=36,10080,7200;12,300,600] [fake:echo] checked', wait_seconds: 60 });
   assert.equal(reply.status, 'done', JSON.stringify(reply));
   const beforeStatus = Date.now();
-  const status = await tool('status');
+  const compact = await tool('status');
+  assert.equal(compact.codex.credits.source, undefined);
+  assert.equal(compact.task_levels.medium.suggested_order[0].why, undefined);
+  assert.equal(compact.codex.credits.left_percent, 64);
+  const status = await tool('status', { detail: true });
   const afterStatus = Date.now();
   const { credits } = status.codex;
   assert.equal(credits.kind, 'subscription');
@@ -1942,8 +1962,8 @@ test('ChatGPT reports what it has left, status suggests it first, and create_pro
   assert.equal(credits.left_percent, 64);
   assert.ok(Math.abs(Date.parse(credits.resets_at) - (Date.now() + 7_200_000)) < 120_000, credits.resets_at);
   assert.match(credits.source, /^Codex CLI reported \d+ min ago \(weekly 36% used, 5-hour 12% used\)\.$/);
-  assert.equal(credits.windows, undefined, 'the windows only with detail: true');
-  assert.equal((await tool('status', { detail: true })).codex.credits.windows.length, 2);
+  assert.equal(compact.codex.credits.windows, undefined, 'the windows only with detail: true');
+  assert.equal(credits.windows.length, 2);
 
   const top = status.task_levels.medium.suggested_order[0];
   assert.equal(top.agent, 'codex', JSON.stringify(status.task_levels.medium));

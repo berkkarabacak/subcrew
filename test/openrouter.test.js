@@ -55,7 +55,7 @@ const delta = (content, finish_reason = null) => ({ choices: [{ index: 0, delta:
 
 function fakeOpenRouter() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '1mb' }));
   app.get('/api/v1/models', (req, res) => {
     assert.equal(req.query.supported_parameters, 'tools');
     assert.equal(req.headers.authorization, undefined);
@@ -376,7 +376,7 @@ test('OpenRouter model selection works through MCP and project Setup', async () 
   assert.equal((await tool('status')).openrouter.models, undefined, 'the compact status has no model list');
   const changed = await call('PUT', `/api/projects/${created.id}`, { model });
   assert.equal(changed.model, model);
-  const reply = await tool('send_message', { project: created.id, message: 'Hello from MCP.', wait_seconds: 10 });
+  const reply = await tool('send_message', { project: created.id, message: 'Hello from MCP.', wait_seconds: 10, detail: true });
   assert.equal(reply.reply, 'I remember the file.');
   assert.equal(reply.session.cost_usd, 0.000045);
 });
@@ -493,6 +493,33 @@ test('A long OpenRouter chat trims older tool output and keeps recent results pa
   const resumed = (await ended(await chat(p, 'Check retained tool history.'))).run;
   assert.equal(resumed.session_id, run.session_id);
   assert.equal(requests.at(-1).messages.find((message) => message.tool_call_id === 'read-0').content, outputs[0].content);
+});
+
+test('Save tokens removes only older OpenRouter results at the soft limit and never forces a restart', async t => {
+  const p = await project('Wide context', { model });
+  const first = (await ended(await chat(p, 'Original task.'))).run;
+  const db = new DatabaseSync(path.join(data, 'app.db'));
+  try {
+    const history = requests.at(-1).messages.slice(1);
+    history.push({ role: 'assistant', content: 'Decision. '.repeat(34000) });
+    for (let i = 0; i < 4; i++) {
+      history.push({ role: 'assistant', tool_calls: [toolCall(String(i), 'Read', { file_path: 'file.txt' }, 0)] },
+        { role: 'tool', tool_call_id: String(i), content: 'result '.repeat(100) });
+    }
+    db.prepare('UPDATE openrouter_sessions SET messages = ? WHERE project_id = ?').run(JSON.stringify(history), p.id);
+  } finally { db.close(); }
+  t.after(() => call('PUT', '/api/settings', { save_tokens: true }));
+  for (const save_tokens of [false, true]) {
+    await call('PUT', '/api/settings', { save_tokens });
+    const { run } = await ended(await chat(p, 'Follow up.'));
+    assert.equal(run.session_id, first.session_id);
+    const { messages } = requests.at(-1);
+    assert.match(messages[1].content, /Original task/);
+    assert.match(messages[2].content, /^Decision/);
+    const outputs = messages.filter(m => m.role === 'tool');
+    assert.equal(outputs[0].content.startsWith('[older output removed'), save_tokens);
+    assert.ok(outputs.slice(-3).every(m => m.content.startsWith('result')));
+  }
 });
 
 test('An oversized resume starts fresh with the project memory and the latest request', async () => {

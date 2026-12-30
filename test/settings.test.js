@@ -650,6 +650,12 @@ test('Turn back on now on a ChatGPT, Kimi or Antigravity page checks the agent a
   assert.ok(requests.some(([method, url]) => method === 'POST' && url === '/api/agents/kimi/turn-on'));
 });
 
+test('Save tokens is a searchable switch in Runs and limits', () => {
+  const html = settingsPageHtml('limits', { ...desktop, settings: { save_tokens: true } });
+  assert.match(html, /type="checkbox" role="switch" name="save_tokens"[^>]* checked/);
+  assert.ok(searchSettings('save tokens', desktop).some(({ row }) => row === 'save-tokens'));
+});
+
 // feat/idle-projects
 test('Runs and limits has the keep going rows: four numbers and the paid switch, all searchable', () => {
   const settings = { keep_going_sessions_per_day: 8, keep_going_gap_minutes: 2, keep_going_max_failures: 2, keep_going_max_parallel: 3, keep_going_paid: false };

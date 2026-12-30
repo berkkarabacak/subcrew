@@ -69,7 +69,7 @@ function mapStopReason(reason) {
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
 export async function runKimiConversation({ ctx, checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true,
-  steps = NO_STEPS, onTaken = () => {} }) {
+  steps = NO_STEPS, onTaken = () => {}, freshPromptForTurn }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
   const cmd = kimiCommand();
   if (!cmd) {
@@ -78,13 +78,15 @@ export async function runKimiConversation({ ctx, checkOnly = false, useCliDefaul
     return out;
   }
 
-  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p),
+    currentTask: limits.saveTokens && freshPromptForTurn });
   const mcpServers = !grant ? [] : [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }];
   const env = {
     ...kimiEnv(home),
     KIMI_DISABLE_CRON: '1',
     // Kimi's own step limit ends a turn silently (it reports a normal end), so the app enforces the limit itself.
     KIMI_LOOP_MAX_STEPS_PER_TURN: '0',
+    ...(limits.saveTokens && !checkOnly ? { KIMI_LOOP_COMPACTION_TRIGGER_RATIO: '0.6' } : {}),
   };
   if (process.env.CLAUDE_CODE_GIT_BASH_PATH && !env.KIMI_SHELL_PATH) env.KIMI_SHELL_PATH = process.env.CLAUDE_CODE_GIT_BASH_PATH;
 

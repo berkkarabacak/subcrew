@@ -121,6 +121,7 @@ function limitsPage({ settings }) {
   const field = (id, key, unit) => instantRow('limits', id, key, settings[key], { unit });
   return settingsSection('Every run', field('step-limit', 'default_turn_limit') + field('time-limit', 'default_max_minutes', 'minutes'),
     'These are the defaults. A project can change them in its Setup tab.') +
+    settingsSection('Long chats', field('save-tokens', 'save_tokens')) +
     settingsSection('Stuck runs', field('stuck-minutes', 'stuck_minutes', 'minutes') + field('loop-repeats', 'loop_repeats', 'times'),
       'When a stuck run stops, its changes stay in the folder. Send a message to continue.') +
     settingsSection('Restore points', field('restore-size', 'backup_size_limit_mb', 'MB')) +

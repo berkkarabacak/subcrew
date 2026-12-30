@@ -30,9 +30,11 @@ const MAX_RETRY_WAIT_MS = 10_000;
 // Each provider has its own tokenizer. UTF-8 bytes give a rough estimate for text, code and tool schemas.
 const estimateTokens = (value) => Math.ceil(Buffer.byteLength(JSON.stringify(value)) / 3) + 4;
 
-function fitHistory(history, fixedTokens, limit) {
+function fitHistory(history, fixedTokens, limit, saveTokens) {
+  // Only discard older tool results early. Never restart a chat at the savings threshold.
+  const target = saveTokens ? Math.min(limit, 110_000) : limit;
   let tokens = fixedTokens + history.reduce((sum, message) => sum + estimateTokens(message), 0);
-  if (tokens <= limit) return true;
+  if (tokens <= target) return true;
   const toolOutputs = history.filter((message) => message.role === 'tool');
   for (const message of toolOutputs.slice(0, -RECENT_TOOL_OUTPUTS)) {
     if (/^\[older output removed: \d+ characters\]$/.test(message.content)) continue;
@@ -41,9 +43,9 @@ function fitHistory(history, fixedTokens, limit) {
     const before = estimateTokens(message);
     message.content = note;
     tokens -= before - estimateTokens(message);
-    if (tokens <= limit) return true;
+    if (tokens <= target) return true;
   }
-  return false;
+  return tokens <= limit;
 }
 
 function retryWait(retryAfter, retry) {
@@ -251,7 +253,7 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
           out.outcomes.push('max_budget');
           return out;
         }
-        if (!fitHistory(history, fixedTokens, contextLimit)) {
+        if (!fitHistory(history, fixedTokens, contextLimit, limits.saveTokens)) {
           if (restartForContext()) continue;
           throw new Error(OPENROUTER_CONTEXT_LIMIT);
         }

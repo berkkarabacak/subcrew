@@ -24,10 +24,11 @@ process.env.OPENAI_API_KEY = 'sk-test-not-for-codex';
 const express = (await import('express')).default;
 const { mountMemoryMcp, setServerPort } = await import('../src/mcpHttp.js');
 const { createProject, getProject, setProjectFields, updateProject } = await import('../src/projects.js');
-const { ensureStandardEntries, getEntry } = await import('../src/memory.js');
+const { ensureStandardEntries, getEntry, memoryStore } = await import('../src/memory.js');
 const { startRun, stopRun, activeRunId, sendMessage, freshSessionReason } = await import('../src/runner.js');
 const { codexStatus, peekCodexStatus, invalidateCodexStatus, codexHome, codexSetupScript } = await import('../src/agents/codexInfo.js');
 const { CODEX_RULES } = await import('../src/agents/codex.js');
+const { setSetting } = await import('../src/settings.js');
 const { db } = await import('../src/db.js');
 
 const app = express();
@@ -195,6 +196,10 @@ test('a ChatGPT run uses the shared memory, records its work and starts Codex as
   assert.equal(start.codexHome, codexHome());
   assert.equal(start.apiKeyInEnv, false);
   const c = start.config;
+  assert.equal(c.tool_output_token_limit, 6000);
+  assert.equal(c.model_auto_compact_token_limit, 110000);
+  assert.match(c.developer_instructions, /Search first.*\n- Keep command output short.*\n- Run affected tests/);
+  assert.match(c.developer_instructions, /current_task/);
   assert.equal(c.approval_policy, 'never');
   assert.equal(start.effort, 'high');
   assert.match(c['mcp_servers.agent_memory.url'], /^http:\/\/127\.0\.0\.1:\d+\//);
@@ -223,8 +228,24 @@ test('the next ChatGPT run continues the same Codex thread', async () => {
   assert.equal(run.session_mode, 'resumed');
   assert.equal(run.session_id, project.session_id);
   assert.equal(execStarts().at(-1).resume, project.session_id);
+  assert.equal(execStarts().at(-1).config.tool_output_token_limit, 6000);
+  assert.equal(execStarts().at(-1).config.model_auto_compact_token_limit, 110000);
   assert.ok(run.logs.some((l) => l.type === 'system' && /^ChatGPT continues its previous session/.test(l.content)));
   assert.equal(getProject(project.id).runs_on_session, 2);
+});
+
+test('turning Save tokens off leaves the CLI defaults on new and continued chats', async (t) => {
+  setSetting('save_tokens', false);
+  t.after(() => setSetting('save_tokens', true));
+  const project = newProject('codex-defaults');
+  for (const mode of ['fresh', 'resumed']) {
+    const run = await runAndWait(project.id);
+    assert.equal(run.session_mode, mode);
+    const { config } = execStarts().at(-1);
+    assert.equal(config.tool_output_token_limit, undefined);
+    assert.equal(config.model_auto_compact_token_limit, undefined);
+    assert.doesNotMatch(config.developer_instructions, /current_task/);
+  }
 });
 
 test('Codex runs a newer variant, retries a plan refusal once, and remembers it for a day', async () => {
@@ -352,6 +373,22 @@ test('a message typed while ChatGPT works is handed over in the same thread', as
   assert.equal(a.resume, null);
   assert.equal(b.resume, run.session_id);
   assert.match(b.prompt, /\[fake:echo\] second/);
+});
+
+test('a resumed chat can recover the current request and live project memory after compaction', async () => {
+  const project = newProject('codex-recovery');
+  await runAndWait(project.id);
+  memoryStore(project.id).save('/memories/decisions.md', '## Keep the existing layout');
+  const task = '[fake:recover] ' + 'x'.repeat(6000) + ' latest request';
+  const { runId } = sendMessage(project.id, task);
+  await waitIdle(project.id);
+  const run = runRow(runId);
+  assert.equal(run.session_mode, 'resumed');
+  assert.doesNotMatch(execStarts().at(-1).prompt, /Memory snapshot/);
+  assert.match(run.summary, /<brief .*<open_plan_steps .*Fake session work/s);
+  assert.match(run.summary, /Continue with offset 5000.*latest request/s);
+  assert.match(run.summary, /Keep the existing layout/);
+  assert.doesNotMatch(execStarts().at(-1).config.developer_instructions, /latest request/);
 });
 
 test('Stop ends a ChatGPT run cleanly', async () => {

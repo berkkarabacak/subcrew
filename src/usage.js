@@ -87,32 +87,54 @@ function byPerson(range) {
 }
 
 function byAgent(range) {
+  // Use matching sets of readings for each ratio. A missing cache count isn't a cache miss.
   const rows = db.prepare(`
     SELECT COALESCE(r.agent, p.agent, '') AS agent, COALESCE(r.model, '') AS model, r.account_label,
+           SUM(r.input_tokens) FILTER (WHERE r.turns > 0) AS step_input,
+           SUM(r.turns) FILTER (WHERE r.turns > 0 AND r.input_tokens IS NOT NULL) AS steps,
+           SUM(r.cached_tokens) FILTER (WHERE r.input_tokens > 0) AS cached,
+           SUM(r.input_tokens) FILTER (WHERE r.cached_tokens IS NOT NULL) AS cache_input,
+           SUM(r.output_tokens) AS output_tokens,
            COUNT(*) AS sessions, SUM(${elapsed}) AS total_ms, SUM(r.cost_usd) AS cost_usd
     FROM runs r JOIN projects p ON p.id = r.project_id
     WHERE ${inPeriod}
     GROUP BY COALESCE(r.agent, p.agent, ''), COALESCE(r.model, ''), r.account_label
     ORDER BY agent, account_label, model
   `).all(range.end, range.start, range.end);
-  return rows.map((row) => ({ agent: row.agent || null, model: row.model || null, account_label: row.account_label, ...totals(row) }));
+  return rows.map((row) => ({
+    agent: row.agent || null, model: row.model || null, account_label: row.account_label, ...totals(row),
+    ...(range.includeTokens && {
+      input_per_step: row.steps ? row.step_input / row.steps : null,
+      cached_share: row.cache_input ? row.cached / row.cache_input : null,
+      output_tokens: row.output_tokens,
+    }),
+  }));
 }
 
 function byProject(range) {
   const rows = db.prepare(`
     SELECT p.id AS project_id, p.name AS project, COUNT(*) AS sessions,
+           COUNT(*) FILTER (WHERE r.status != 'running') AS finished_sessions,
+           COUNT(r.input_tokens + r.output_tokens) FILTER (WHERE r.status != 'running') AS measured_sessions,
+           AVG(r.input_tokens + r.output_tokens) FILTER (WHERE r.status != 'running') AS tokens_per_session,
            SUM(${elapsed}) AS total_ms, SUM(r.cost_usd) AS cost_usd, MAX(r.started_at) AS last_used
     FROM runs r JOIN projects p ON p.id = r.project_id
     WHERE ${inPeriod}
     GROUP BY p.id
     ORDER BY total_ms DESC, p.name COLLATE NOCASE
   `).all(range.end, range.start, range.end);
-  return rows.map((row) => ({ project_id: row.project_id, project: row.project, ...totals(row), last_used: row.last_used }));
+  return rows.map((row) => ({
+    project_id: row.project_id, project: row.project, ...totals(row), last_used: row.last_used,
+    ...(range.includeTokens && {
+      tokens_per_session: row.tokens_per_session, measured_sessions: row.measured_sessions, finished_sessions: row.finished_sessions,
+    }),
+  }));
 }
 
 function latestSessions(range) {
   const rows = db.prepare(`
     SELECT r.id, r.started_at, r.status, r.conversation_id, COALESCE(r.agent, p.agent) AS agent, r.model, r.account_label, r.cost_usd,
+           r.turns, r.input_tokens, r.cached_tokens, r.output_tokens,
            r.started_by_kind, r.started_by, r.started_by_id, ${elapsed} AS duration_ms,
            p.id AS project_id, p.name AS project,
            COALESCE(m.title, (
@@ -136,14 +158,17 @@ function latestSessions(range) {
     model: row.model,
     account_label: row.account_label,
     duration_ms: Math.round(Number(row.duration_ms) || 0),
+    ...(range.includeTokens && {
+      turns: row.turns, input_tokens: row.input_tokens, cached_tokens: row.cached_tokens, output_tokens: row.output_tokens,
+    }),
     cost_usd: row.cost_usd,
     status: row.status,
     ...withAttribution(row),
   }));
 }
 
-export function usageReport(period = 'today', at = new Date()) {
-  const range = usageRange(period, at);
+export function usageReport(period = 'today', at = new Date(), { includeTokens = true } = {}) {
+  const range = { ...usageRange(period, at), includeTokens };
   return {
     period,
     period_start: range.start,

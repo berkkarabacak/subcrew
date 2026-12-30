@@ -328,6 +328,17 @@ async function exec() {
     message('Here is my answer: the site has three pages.');
     return completedFor(prompt);
   }
+  if (prompt.includes('[fake:recover]')) {
+    let text = '';
+    for (let offset = 0; offset < 50000; offset += 5000) {
+      const page = await mcp('tools/call', { name: 'current_task', arguments: { offset } }, 2);
+      const part = page.result.content[0].text;
+      text += part;
+      if (!part.includes('[Continue with offset')) break;
+    }
+    message(text);
+    return completed();
+  }
   const echo = prompt.match(/\[fake:echo\]\s*([^\n]*)/);
   if (echo) {
     const echoes = changeThreads((threads) => {

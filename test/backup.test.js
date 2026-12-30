@@ -270,7 +270,7 @@ before(async () => {
 
   // The app to move: settings of the owner's own, and four projects (a fifth one was deleted).
   await ok(source, 'PUT', '/api/settings', {
-    json: { api_key: SECRET_KEY, default_turn_limit: 0, default_max_minutes: 0, monthly_cap_usd: 200, stuck_minutes: 45, task_levels: taskLevels },
+    json: { api_key: SECRET_KEY, save_tokens: false, default_turn_limit: 0, default_max_minutes: 0, monthly_cap_usd: 200, stuck_minutes: 45, task_levels: taskLevels },
   });
   const folder = (name) => path.join(source.dir, 'projects', name);
   // A schedule far from now, so that nothing runs during the test.
@@ -351,6 +351,7 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.ok(manifest.left_out.not_included.some((t) => /logins of ChatGPT .*, Kimi and Antigravity/.test(t)));
 
   const settings = JSON.parse(entries.get('settings.json'));
+  assert.equal(settings.save_tokens, false);
   assert.equal(settings.default_model, 'claude-sonnet-5-5');
   assert.equal(settings.claude_default_choice, 'newest-sonnet');
   assert.equal(settings.default_turn_limit, 0);
@@ -410,6 +411,7 @@ test('a restore keeps free numbers, skips names that are here and switches every
 
   const changed = Object.fromEntries(report.settings_changed.map((s) => [s.key, [s.from, s.to]]));
   assert.deepEqual(changed.default_turn_limit, ['50', 'no limit']);
+  assert.deepEqual(changed.save_tokens, ['on', 'off']);
   assert.deepEqual(changed.monthly_cap_usd, ['$100', '$200']);
   assert.deepEqual(changed.stuck_minutes, ['30', '45']);
   assert.match(changed.task_levels[1], /Hard → Kimi \(default model, max effort, OpenRouter backup\)/);
@@ -446,6 +448,7 @@ test('a restore keeps free numbers, skips names that are here and switches every
     assert.deepEqual([b.content, b.created_at, b.updated_at], [a.content, a.created_at, a.updated_at], `${p} as it was`);
   }
   const settings = await ok(target, 'GET', '/api/settings');
+  assert.equal(settings.save_tokens, false);
   assert.equal(settings.default_turn_limit, 0);
   assert.equal(settings.monthly_cap_usd, 200);
   assert.equal(settings.has_api_key, false, 'the key never travels in a backup');
