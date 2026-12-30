@@ -1,5 +1,6 @@
 import { getEntry, parsePlan, parseProgress } from './memory.js';
 import { MEMORY_TOOL, SEARCH_TOOL } from './memoryTools.js';
+import { SYSTEM_TIMEZONE } from './settings.js';
 
 export const SYSTEM_APPEND = `
 You are running unattended as a scheduled session of the "Claude Agent Runner". No human is watching and nobody can answer questions during the run, so never wait for input.
@@ -143,7 +144,7 @@ ${(project.task_prompt || '(no task prompt — follow the brief and plan)').trim
 
 /** "2026-11-22 21:05" in the project's timezone. */
 export function sessionStamp(timezone, now = new Date()) {
-  return now.toLocaleString('sv-SE', { timeZone: timezone || 'Europe/Istanbul' }).slice(0, 16);
+  return now.toLocaleString('sv-SE', { timeZone: timezone || SYSTEM_TIMEZONE }).slice(0, 16);
 }
 
 export const progressFollowUp = (stamp) => `You ended the session without appending a new entry to /memories/progress.md. Do that now using the memory tool (append it at the end, keep the earlier entries), in this form:

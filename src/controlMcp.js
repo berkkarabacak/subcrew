@@ -115,7 +115,7 @@ const scheduleField = z
     z.object({ type: z.literal('weekdays'), days: z.array(z.number().int().min(0).max(6)).describe('0 = Sunday … 6 = Saturday'), time: z.string().describe('HH:MM') }),
     z.object({ type: z.literal('cron'), expr: z.string().describe('A five-field cron expression') }),
   ])
-  .describe("When the agent works on the project by itself (in the project's time zone, Europe/Istanbul unless changed in the app)");
+  .describe("When the agent works on the project by itself (in the project's time zone, the server's own unless changed in the app)");
 
 // The same ranges as the app's own defaults (src/settings.js); 0 means no limit.
 const stepsField = z.number().int().min(0).max(500);

@@ -29,7 +29,7 @@ Look under the small arrow if Windows hides the icon. Drag it onto the taskbar t
 2. Click **New project** at the top left. Name the project and describe what to build.
 3. Choose an agent or pick **Hard**, **Medium** or **Easy** under **How hard is the work?** Set the agent, model, thinking effort and backup for each level under **Settings → Task levels**.
 4. Use **More options** to change the model, effort, limits, schedule or standing instruction, or to work on a GitHub repository. Desktop users can **Browse…** for a folder. The default is inside the app's `projects` folder.
-5. The schedule starts **on**, daily at **09:00 Europe/Istanbul**. In **More options**, clear **Turn the schedule on now** for chat only. You can also choose another time, interval or weekday. Adjust it later in **Scheduled tasks**.
+5. The schedule starts **on**, daily at **09:00** in your computer's time zone. In **More options**, clear **Turn the schedule on now** for chat only. You can also choose another time, interval or weekday. Adjust it later in **Scheduled tasks**.
 6. Press **Create**. If something needs fixing, **More options** opens automatically. Otherwise a new chat opens. Type a request such as *Start with the home page* and press **Enter** to watch the agent work.
 
 ## The start page

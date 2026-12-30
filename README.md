@@ -52,7 +52,7 @@ npm start
 
 Open the printed address. Keep Subcrew running for schedules.
 
-Tested from source on Linux. Windows, Docker and macOS untested here.
+macOS has not been tested yet.
 
 ## Use it from Claude (MCP)
 
@@ -71,7 +71,7 @@ Tested from source on Linux. Windows, Docker and macOS untested here.
 | Claude agent | Anthropic API usage |
 | OpenRouter | OpenRouter credits |
 
-**New project** schedules work daily at 09:00 (Istanbul). For chat only, uncheck **More options → Turn the schedule on now**.
+**New project** schedules work daily at 09:00. For chat only, uncheck **More options → Turn the schedule on now**.
 
 ## Screenshots
 
