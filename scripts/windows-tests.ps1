@@ -149,10 +149,10 @@ function Invoke-OwnedProcess {
 }
 
 function Resolve-Commands {
-  $script:Git = (Get-Command git.exe -CommandType Application -ErrorAction Stop).Path
-  $script:Gh = (Get-Command gh.exe -CommandType Application -ErrorAction Stop).Path
-  $script:Node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Path
-  $script:Npm = (Get-Command npm.cmd -CommandType Application -ErrorAction Stop).Path
+  $script:Git = @(Get-Command git.exe -CommandType Application -ErrorAction Stop)[0].Path
+  $script:Gh = @(Get-Command gh.exe -CommandType Application -ErrorAction Stop)[0].Path
+  $script:Node = @(Get-Command node.exe -CommandType Application -ErrorAction Stop)[0].Path
+  $script:Npm = @(Get-Command npm.cmd -CommandType Application -ErrorAction Stop)[0].Path
 }
 
 function Test-Prerequisites {
@@ -240,7 +240,9 @@ function Get-Candidates {
 
 function Get-SavedResults {
   if (-not (Test-Path -LiteralPath $script:ResultsPath)) { return @() }
-  try { return @(Get-Content -LiteralPath $script:ResultsPath -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return @() }
+  # Windows PowerShell 5.1 hands a JSON array over as one object: returning it from a variable takes it apart.
+  try { $saved = Get-Content -LiteralPath $script:ResultsPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return @() }
+  return $saved
 }
 
 function Save-Result($Result) {
