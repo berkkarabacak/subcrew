@@ -13,7 +13,7 @@ import { antigravityQuotaNotice, antigravityUsageLimit } from './usageLimit.js';
 import { killTree } from './processes.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER } from '../memoryTools.js';
-import { clip } from '../logFormat.js';
+import { clip, clipResult } from '../logFormat.js';
 import { redact } from '../redact.js';
 
 const ACTIVITY = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
@@ -130,7 +130,7 @@ export async function runAntigravityConversation({
         if ((u.status === 'completed' || u.status === 'failed') && !call?.done) {
           if (call) call.done = true;
           const text = toolResultText(u);
-          const result = text ? emit(u.status === 'failed' ? 'tool_error' : 'tool_result', clip(safe(text), 1500)) : null;
+          const result = text ? emit(u.status === 'failed' ? 'tool_error' : 'tool_result', clipResult(safe(text), activity.isCommand(u.toolCallId))) : null;
           activity.end(u.toolCallId, { status: u.status === 'failed' ? 'failed' : 'ok', outputChars: text.length, resultSeq: result?.seq });
         }
         break;

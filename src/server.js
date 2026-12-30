@@ -79,7 +79,7 @@ import {
 } from './system.js';
 import { kimiCommand, invalidateKimiStatus, kimiSetupScript } from './agents/kimiInfo.js';
 // feat/activity-log: when the app started, stopped or was asleep.
-import { recordAppStart, recordAppStop, runStepTimes, testOutcome } from './activity.js';
+import { recordAppStart, recordAppStop, runStepTimes, testResults } from './activity.js';
 
 const EXIT_ALREADY_RUNNING = 3;
 const EXIT_RESTART = 75;
@@ -234,7 +234,8 @@ const logsFor = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE ru
 function chatRun(run, { labels = true } = {}) {
   const logs = logsFor.all(run.id);
   const steps = runStepTimes(run.id, { labels });
-  return { ...runRow(run), logs, steps, test_outcome: run.status === 'running' ? null : testOutcome(steps, logs) };
+  const tests = run.status === 'running' ? { test_outcome: null, earlier_tests_failed: false } : testResults(steps, logs);
+  return { ...runRow(run), logs, steps, ...tests };
 }
 
 function currentPullRequest(project) {

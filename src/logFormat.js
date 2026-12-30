@@ -1,9 +1,24 @@
 import { MEMORY_SERVER } from './memoryTools.js';
+import { redact } from './redact.js';
 
 export const clip = (text, max = 1200) => {
   const s = String(text ?? '');
   return s.length > max ? `${s.slice(0, max)}… [${s.length - max} more characters]` : s;
 };
+
+// Keep cut lines visibly incomplete at both edges. A runner's summary is usually at the end.
+export const RESULT_GAP = '…\n[Middle of output omitted]\n…';
+export function clipResult(text, command, tail) {
+  const limit = 1500;
+  if (!command) return clip(text, limit);
+  if (text.length <= limit && !tail) return text;
+  // Redact before slicing so a cut through a credential cannot expose a fragment.
+  const start = redact(text);
+  if (start.length <= limit && !tail) return start;
+  const end = tail ? redact(tail) : start;
+  const keep = limit - RESULT_GAP.length;
+  return start.slice(0, Math.floor(keep / 2)) + RESULT_GAP + end.slice(-Math.ceil(keep / 2));
+}
 
 export function describeToolUse(name, input = {}) {
   if (name === `mcp__${MEMORY_SERVER}__memory`) {
@@ -59,7 +74,7 @@ function toolResultText(block) {
 }
 
 /** Converts one SDK message into zero or more readable log entries. */
-export function formatMessage(msg) {
+export function formatMessage(msg, isCommand = () => false) {
   const out = [];
   if (msg.parent_tool_use_id) return out;
   switch (msg.type) {
@@ -91,7 +106,7 @@ export function formatMessage(msg) {
         for (const block of msg.message.content) {
           if (block.type === 'tool_result') {
             const text = toolResultText(block);
-            out.push({ type: block.is_error ? 'tool_error' : 'tool_result', content: clip(text, 1500),
+            out.push({ type: block.is_error ? 'tool_error' : 'tool_result', content: clipResult(text, isCommand(block.tool_use_id)),
               toolResult: { id: block.tool_use_id, isError: Boolean(block.is_error), chars: text.length } });
           }
         }

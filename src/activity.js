@@ -7,6 +7,7 @@ import { redact } from './redact.js';
 import { getSetting } from './settings.js';
 import { MEMORY_SERVER } from './memoryTools.js';
 import { emit } from './events.js';
+import { RESULT_GAP } from './logFormat.js';
 
 export const STEP_KINDS = ['command', 'edit', 'read', 'search', 'memory', 'web', 'mcp', 'other'];
 const LABEL_MAX = 200;
@@ -18,88 +19,92 @@ const ms = (text) => {
 
 // ---------- What a step is ----------
 
-// A test runner at the start of a command (or after ; && || | or a prefix such as npx, timeout 120, CI=1 or cd x &&).
-const PREFIX = String.raw`(?:(?:sudo|env|npx|bunx|uvx|pnpm\s+exec|pnpm|yarn|bun|python3?\s+-m|py\s+-m|timeout\s+(?:-\S+\s+)*\S+|\w+=\S*)\s+)*`;
+// Match only at the start of a shell command, after any launcher or environment assignments.
+const PREFIX = String.raw`(?:(?:sudo|env|exec|time|npx|bunx|uvx|pnpm|yarn|bun|python3?\s+-m|py\s+-m|timeout\s+(?:-\S+\s+)*\S+|\w+=\S*)\s+)*`;
 const RUNNERS = [
-  String.raw`(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?:[:-][\w:.-]+)?(?![\w-])`,
-  String.raw`node\s+(?:-\S+\s+)*--test\b`,
-  String.raw`(?:pytest|py\.test)(?![\w-])`,
-  String.raw`jest(?![\w.-])`,
-  String.raw`vitest(?![\w.-])`,
-  String.raw`playwright\s+test\b`,
-  String.raw`go\s+test\b`,
-  String.raw`cargo\s+(?:\+\S+\s+)?test\b`,
+  String.raw`(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?:[:-][\w:.-]+)?`,
+  String.raw`node\s+(?:-\S+\s+)*--test`,
+  String.raw`pytest|py\.test|jest|vitest|playwright\s+test|go\s+test|cargo\s+(?:\+\S+\s+)?test`,
   // Buyra's browser checks: run-browsers, and node …/browser-<name>.cjs.
-  String.raw`(?:node|bash|sh|pwsh|powershell)\s+(?:-\S+\s+)*\S*\b(?:run-browsers(?:\.\w+)?|browser-[\w.-]+\.cjs)(?![\w.-])`,
-  String.raw`(?:npm|pnpm|yarn)\s+(?:run\s+)?run-browsers\b`,
-  String.raw`(?:\.{0,2}[\\/])?(?:[\w.-]+[\\/])*run-browsers(?:\.\w+)?(?![\w-])`,
+  String.raw`(?:node|bash|sh|pwsh|powershell)\s+(?:-\S+\s+)*\S*\b(?:run-browsers(?:\.\w+)?|browser-[\w.-]+\.cjs)`,
+  String.raw`(?:npm|pnpm|yarn)\s+(?:run\s+)?run-browsers`,
+  String.raw`(?:\.{0,2}[\\/])?(?:[\w.-]+[\\/])*run-browsers(?:\.\w+)?`,
 ];
-/** A command step whose label matches this is a test run (is_test). */
-export const TEST_COMMAND = new RegExp(String.raw`(?:^|[;&|(]\s*)${PREFIX}(?:${RUNNERS.join('|')})`, 'i');
+const TEST_COMMAND = new RegExp(String.raw`^${PREFIX}(?:${RUNNERS.join('|')})(?=\s|$)`, 'i');
+const NON_RUN = /\s['"]?(?:--(?:check|help|version|list(?:-?tests)?|collect-only|co|no-run|dry-?run|if-present)|-h)(?:=|['"]|\s|$)|\bvitest\s+list\b|\bnode\s+-c\b/i;
 
-/** Whether a command label (as logged: "$ npm test", "PS> npm test") runs tests. */
 export function isTestCommand(label) {
-  const line = String(label ?? '').split('\n', 1)[0].replace(/^\s*(?:\$|PS>|>)\s*/, '');
-  return TEST_COMMAND.test(line);
-}
-
-// A shell pipeline or a recovery command can succeed even when the tests failed.
-// Only report the outcome of an identifiable test invocation, including Codex's shell wrapper.
-function directTest(label) {
-  const command = String(label).trim()
+  const script = String(label ?? '').trim()
     .replace(/^(?:\$|PS>|>|Bash|Shell|PowerShell)\s+/i, '')
-    .replace(/^(?:\S*\/)?(?:ba|z)?sh -l?c (['"])(.*)\1$/i, '$2')
-    .replace(/\s+# .*/, '')
-    .replace(/^cd [^;&|\n]+&&\s*/, '');
-  if (/[;&|\n`]|… \[\d+ more characters\]/.test(command)) return false;
-  if (/\s(?:--(?:help|version|list|listTests|collect-only|co|no-run|dry-run|if-present)|-h)(?:=|\s|$)/i.test(command)) return false;
-  const match = TEST_COMMAND.exec(command);
-  return match?.index === 0 && (!command[match[0].length] || /\s/.test(command[match[0].length]));
+    .replace(/(?:^|[ \t]+)#.*$/gm, '')
+    .replace(/^(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*?)\1?$/i,
+      // Some labels already show raw inner quotes. Otherwise undo one layer of shell escaping.
+      (_, quote, body) => quote === '"' && !/(?<!\\)"/.test(body) ? body.replace(/\\(["\\])/g, '$1') : body)
+    .split('<<', 1)[0] // never scan a heredoc body
+    .replace(/\s+\d?>&\d\b/g, '');
+  // Keep quoted arguments together, including search patterns containing | or ;.
+  // A clipped label can still have a complete command before the pipe.
+  for (const part of script.match(/(?:'[^']*'?|"(?:\\.|[^"\\])*"?|\\.|[^'"\\;|&()\n])+/g) ?? []) {
+    const command = part.trim()
+      .replace(/\btimeout\s+(?:-k|--kill-after)\s+/g, 'timeout --kill-after=')
+      .replace(/\s+(?:--test-name-pattern|--test-skip-pattern|--testNamePattern|-t|-k)(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/g, '')
+      .replace(/\s+(--(?:import|require|loader|test-reporter|test-concurrency)|-r)\s+/g, ' $1=');
+    if (TEST_COMMAND.test(command) && !NON_RUN.test(command)) return true;
+  }
+  return false;
 }
 
-// A completed tool call can still describe failing tests. Old logs have no exit
-// status, so require a recognisable success summary in an unclipped result.
-function testResult(result, completed) {
-  if (result?.type === 'tool_error') return 'failed';
-  const text = result?.type === 'tool_result' ? result.content : '';
-  if (/\bexit code[: ]+-?[1-9]\d*\b|\b[1-9]\d* (?:tests? )?failed\b|^(?:#|ℹ) fail [1-9]|^(?:tests? )?fail(?:ed)?\b|\b(?:failures|errors): [1-9]/im.test(text)) return 'failed';
-  if (/\bno tests? (?:found|ran|collected)|^(?:#|ℹ) (?:tests|pass) 0\b|\b0 (?:tests? )?passed\b/im.test(text)) return null;
-  if (completed) return 'passed';
-  if (/… \[\d+ more characters\]/.test(text)) return null;
-  return (/^(?:#|ℹ) pass [1-9]/m.test(text) && /^(?:#|ℹ) fail 0\b/m.test(text)) ||
-    /\b[1-9]\d* (?:tests? )?passed\b|^test result: ok\. [1-9]/im.test(text) ? 'passed' : null;
+// Ignore test names such as "✔ handles exit code 1" when matching runner summaries.
+const FAILED = /^(?:\(?(?:command ended with )?exit code[: ]+-?[1-9]|(?:#|ℹ) fail [1-9]|(?:tests? |test result: )?fail(?:ed)?\b)/im;
+const FAILED_COUNT = /(?:^(?:=+\s*|tests?(?: suites?)?:?\s+)?|[,;] )[1-9]\d* (?:tests? )?(?:failed|failing|failures?|errors?)\b|\b(?:failures|errors): [1-9]/im;
+const INCOMPLETE = /\bno tests? (?:found|ran|collected)|^(?:#|ℹ) (?:tests|pass) 0\b|^(?:#|ℹ) cancelled [1-9]|\b0 (?:tests? )?passed\b/im;
+const NODE_PASS = /^(?:#|ℹ) pass [1-9]\d*\s*$/m;
+const NODE_ZERO_FAILURES = /^(?:#|ℹ) fail 0\s*$/m;
+const PASSED_COUNT = /^(?:=+\s*|Tests?:?\s+)?[1-9]\d* (?:tests? )?passed(?:, \d+ (?:total|skipped|todo|warnings?|failed))*(?: in [\d.]+s| \(\d+\))?(?:\s*=+)?$/im;
+const RUST_PASS = /^test result: ok\. [1-9]\d* passed; 0 failed\b/im;
+
+function commandOutcome(step, result) {
+  if (step?.status === 'failed' || step?.exit_code || result?.type === 'tool_error') return 'failed';
+  if (result?.type !== 'tool_result') return 'unknown';
+  const text = String(result.content).replace(/\x1b\[[\d;]*m|\uFE0F/g, '').replace(/^[ \t]+|[ \t]+$/gm, '');
+  // An old end clip has no final summary. Never combine counts on opposite sides of a gap.
+  if (/\[\d+ more characters\]\s*$/.test(text)) return 'unknown';
+  if (FAILED.test(text) || FAILED_COUNT.test(text)) return 'failed';
+  const tail = text.slice(Math.max(0, text.lastIndexOf(RESULT_GAP)));
+  if ((step && step.status !== 'ok') || INCOMPLETE.test(tail)) return 'unknown';
+  const summary = (NODE_PASS.test(tail) && NODE_ZERO_FAILURES.test(tail)) || PASSED_COUNT.test(tail) || RUST_PASS.test(tail);
+  return summary ? 'passed' : 'unknown';
 }
 
-/** Evidence from one run. A failed test stays visible even if another test passed. */
-export function testOutcome(steps, logs) {
-  let outcome = null;
+/** The last test to finish determines the badge. Keep earlier failures visible separately. */
+export function testResults(steps, logs) {
+  const outcomes = [];
   if (steps.length) {
-    const lines = new Map(logs.map(l => [l.seq, l]));
-    for (const step of steps) {
-      if (step.kind !== 'command') continue;
+    const lines = new Map(logs.map(log => [log.seq, log]));
+    const commands = steps.filter(step => step.kind === 'command').sort((a, b) => {
+      if (a.result_seq != null && b.result_seq != null) return a.result_seq - b.result_seq;
+      // Silent commands may have no result line.
+      if (a.ended_at && b.ended_at && a.ended_at !== b.ended_at) return ms(a.ended_at) - ms(b.ended_at);
+      return (a.result_seq ?? a.log_seq) - (b.result_seq ?? b.log_seq);
+    });
+    for (const step of commands) {
       const command = lines.get(step.log_seq);
-      if (!command && step.is_test && step.status === 'failed') return 'failed';
-      if (command?.type !== 'tool' || !directTest(command.content)) continue;
-      if (step.status === 'failed' || step.exit_code) return 'failed';
-      if (step.status !== 'ok') continue;
-      const verdict = testResult(lines.get(step.result_seq), true);
-      if (verdict === 'failed') return verdict;
-      if (verdict) outcome = verdict;
+      if (command && command.type !== 'tool') continue;
+      if (isTestCommand(command?.content ?? step.label)) outcomes.push(commandOutcome(step, lines.get(step.result_seq)));
     }
-    return outcome;
+  } else {
+    // Older logs can only pair an isolated call with its immediately following result.
+    for (const [i, log] of logs.entries()) {
+      if (log.type !== 'tool' || !isTestCommand(log.content)) continue;
+      const parallel = ['tool', 'memory'].includes(logs[i - 1]?.type);
+      outcomes.push(commandOutcome(null, parallel ? null : logs[i + 1]));
+    }
   }
-
-  // Before step records, only an isolated tool call immediately followed by its
-  // result is unambiguous. Parallel calls can return in either order.
-  for (const [i, log] of logs.entries()) {
-    if (log.type !== 'tool' || !directTest(log.content)) continue;
-    if (['tool', 'memory'].includes(logs[i - 1]?.type)) continue;
-    const verdict = testResult(logs[i + 1], false);
-    if (verdict === 'failed') return verdict;
-    if (verdict) outcome = verdict;
-  }
-  return outcome;
+  const test_outcome = outcomes.pop() ?? null;
+  return { test_outcome, earlier_tests_failed: outcomes.includes('failed') };
 }
+
+export const testOutcome = (steps, logs) => testResults(steps, logs).test_outcome;
 
 /** The first line of a step's log text, redacted, at most 200 characters. */
 export function stepLabel(text) {
@@ -273,7 +278,7 @@ export function createSteps({ runId, projectId, ctx = null }) {
       step: {
         log_seq: entry.logSeq,
         kind: entry.kind,
-        is_test: entry.kind === 'command' && isTestCommand(entry.label),
+        is_test: entry.isTest,
         started_at: iso(entry.startedMs),
         ended_at: iso(entry.ended.at),
         duration_ms: Math.max(0, entry.ended.at - entry.startedMs),
@@ -307,8 +312,10 @@ export function createSteps({ runId, projectId, ctx = null }) {
         const previous = open.get(callKey);
         if (previous) finish(previous, { status: 'unknown' }, at);
         const text = stepLabel(label);
-        const res = insertStep.run(runId, projectId, turn, callKey, kind, text, kind === 'command' && isTestCommand(text) ? 1 : 0, logSeq ?? null, iso(at));
-        const entry = { id: Number(res.lastInsertRowid), startedMs: at, kind, label: text, logSeq: logSeq ?? null };
+        // A shell wrapper can fill the entire short label before the runner appears.
+        const isTest = kind === 'command' && isTestCommand(label);
+        const res = insertStep.run(runId, projectId, turn, callKey, kind, text, isTest ? 1 : 0, logSeq ?? null, iso(at));
+        const entry = { id: Number(res.lastInsertRowid), startedMs: at, kind, label: text, isTest, logSeq: logSeq ?? null };
         open.set(callKey, entry);
         latest.set(callKey, entry);
         return entry.id;
@@ -318,10 +325,11 @@ export function createSteps({ runId, projectId, ctx = null }) {
       safely(() => {
         const entry = latest.get(String(key));
         if (!entry) return;
+        if (label != null || (kind && kind !== entry.kind)) entry.isTest = (kind ?? entry.kind) === 'command' && isTestCommand(label ?? entry.label);
         if (kind) entry.kind = kind;
         if (label != null) entry.label = stepLabel(label);
         if (logSeq != null) entry.logSeq = logSeq;
-        describeStep.run(entry.kind, entry.label, entry.kind === 'command' && isTestCommand(entry.label) ? 1 : 0, logSeq ?? null, entry.id);
+        describeStep.run(entry.kind, entry.label, entry.isTest ? 1 : 0, logSeq ?? null, entry.id);
         announce(entry); // a step that ended before its log line was written
       });
     },
@@ -337,6 +345,7 @@ export function createSteps({ runId, projectId, ctx = null }) {
     isOpen(key) {
       return open.has(String(key));
     },
+    isCommand: key => latest.get(String(key))?.kind === 'command',
     /** A turn ended or the agent returned: steps still open end now, cancelled when the run is being stopped. */
     closeOpen(at = Date.now()) {
       safely(() => {
@@ -392,6 +401,7 @@ export const NO_STEPS = {
   describe() {},
   end() {},
   isOpen: () => false,
+  isCommand: () => false,
   closeOpen() {},
   thinking() {},
   idle() {},
