@@ -13,7 +13,8 @@ const hasPowerShell = powerShell.status === 0;
 test('the Windows test runner stays ASCII and uses PowerShell 5.1 task settings', () => {
   assert.doesNotMatch(source, /[^\x00-\x7F]/, 'the script must contain ASCII only');
   assert.match(source, /\[ValidateSet\('run', 'install', 'uninstall', 'status'\)\]/);
-  assert.match(source, /New-ScheduledTaskSettingsSet[^\n]*-MultipleInstances IgnoreNew[^\n]*-DisallowStartIfOnBatteries/);
+  assert.match(source, /New-ScheduledTaskSettingsSet[^\n]*-MultipleInstances IgnoreNew/);
+  assert.doesNotMatch(source, /AllowStartIfOnBatteries/); // Not starting on battery is Windows' own default.
   assert.match(source, /-WindowStyle Hidden/);
   assert.match(source, /-test-concurrency=1/);
   assert.match(source, /taskkill\.exe/);
