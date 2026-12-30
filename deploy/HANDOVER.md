@@ -257,8 +257,9 @@ Since the end of December 2026 GitHub Actions is not used, so this server tests 
   the result names them.
 - `install` also refreshes `/usr/local/sbin/agent-runner-deploy`: run it again after `deploy/auto-deploy.sh` changed.
 - What failed is not tried again by itself. `status` says so and names the log in `/var/lib/agent-runner-release/failed`.
-- **Not tested here:** Windows, ARM64, HTTPS with `deploy/https.sh`, `shellcheck` and the Flow helper's Chromium test.
-  Run `npm test` on a Windows computer before merging.
+- **Not tested by this server:** Windows, ARM64, HTTPS with `deploy/https.sh`, `shellcheck` and the Flow helper's Chromium test.
+  The owner's Windows laptop runs `scripts/windows-tests.ps1` separately and publishes the **Windows tests** commit status.
+  Releases do not wait for that laptop, because it may be off. See **Windows tests on the laptop** below.
 - **Agent programs:** every 6 hours it takes new versions that are at least 6 hours old, one program at a time, tests
   them the same way and releases them. The server cannot write to GitHub, so such an update is a commit on this server
   only, on top of `main`. Each later release puts these commits on top of the new `main`; where `main` changed the same
@@ -272,6 +273,33 @@ Since the end of December 2026 GitHub Actions is not used, so this server tests 
   still released. To stay on the older version, run `deploy/release.sh uninstall` first.
 - If GitHub Actions works again, both ways can stay on: `agent-runner-deploy` runs one update at a time, answers
   "Up to date" for a commit that already runs and never goes back to an older `main`.
+
+### Windows tests on the laptop
+
+This is separate from the server release timer and never blocks a release. It checks the newest `main` and open pull
+requests whose author is the repository owner and whose head branch is in that same repository, never a fork. Every
+exact commit gets a **Windows tests** status on GitHub: `pending`, then `success`, `failure` or `error`. An interrupted
+run leaves only a pending status and is tried again; a commit with a final result is not.
+
+On the owner's Windows laptop, install Node.js 24 LTS, Git and GitHub CLI, put them and npm on `PATH`, and run
+`gh auth login` as the normal user. From a project checkout, using Windows PowerShell 5.1:
+
+| What | Command |
+|---|---|
+| Install or update the hidden 15-minute task | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-tests.ps1 install` |
+| One look now | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-tests.ps1 run` |
+| Last commits checked, failures and files that needed a repeat | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-tests.ps1 status` |
+| Turn automatic checks off | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-tests.ps1 uninstall` |
+
+No administrator rights are needed. The task runs only as the signed-in normal user, never starts on battery and never
+overlaps another run. It waits at most five minutes for a quieter processor, runs below normal priority and has a
+two-hour overall limit. Files run one at a time; only failed files are retried, up to three total tries. Processes it
+started, including their children, are stopped when the limit is reached.
+
+The clone, installed script and results are under `%LOCALAPPDATA%\SubcrewWindowsTests`. Dependencies are refreshed with
+`npm ci` only when `package-lock.json` changes. Full logs are local in `logs`, last 20 only; GitHub gets a one-line
+description with no token or private path. Run `install` again after changing the script so the scheduled copy is
+updated. `uninstall` leaves the clone, results and logs for troubleshooting.
 
 ### Automatic updates from GitHub
 
