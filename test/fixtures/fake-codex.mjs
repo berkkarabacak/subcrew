@@ -366,6 +366,14 @@ async function exec() {
     message('Slow work done.');
     return completedFor(prompt);
   }
+  if (/\[fake:offline\]/.test(prompt)) {
+    // Without internet: Codex only says that it tries again, for hours.
+    for (let i = 0; i < 100; i++) {
+      emit({ type: 'error', message: 'Reconnecting... 1/5 (stream disconnected before completion)' });
+      await sleep(200);
+    }
+    return completedFor(prompt);
+  }
   if (/\[fake:loop\]/.test(prompt)) {
     for (let i = 0; i < 100; i++) {
       command('cat index.html', '<html></html>');

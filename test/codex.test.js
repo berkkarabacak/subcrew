@@ -419,6 +419,12 @@ test('a ChatGPT session that hangs or loops stops by itself, also without limits
     assert.equal(run.status, 'limit_reached', run.error);
     assert.match(run.error, /showed no sign of work for 2 seconds/);
     assert.ok(run.duration_ms < 20_000, `took ${run.duration_ms} ms`);
+
+    const offline = newProject('codex-offline', { task: 'Work. [fake:offline]' });
+    updateProject(offline.id, { turn_limit: 0, max_minutes: 0 });
+    const lost = await runAndWait(offline.id);
+    assert.equal(lost.status, 'limit_reached', 'notices that Codex reconnects are no sign of work');
+    assert.match(lost.error, /showed no sign of work for 2 seconds/);
   } finally {
     delete process.env.RUNNER_STUCK_MS;
   }

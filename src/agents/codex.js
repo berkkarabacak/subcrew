@@ -356,8 +356,18 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
         }
         // Stopped by the app: what it still reports while it ends is not shown (nor counted).
         if (turn.switched || forcedLimit) return;
-        // Every event is a sign of work (the check for a stuck agent, src/stuck.js).
-        ctx.touch?.();
+        // Every event is a sign of work (the check for a stuck agent, src/stuck.js), except the notices that Codex tries
+        // to reconnect: without internet they come for hours. After a minute the owner sees why nothing happens.
+        if (ev.type === 'error' && /^Reconnecting\b/i.test(String(ev.message ?? ''))) {
+          turn.offlineSince ??= Date.now();
+          if (!turn.offlineSaid && Date.now() - turn.offlineSince > 60_000) {
+            turn.offlineSaid = true;
+            log('warning', `${agentName} cannot be reached at the moment. It keeps trying.`);
+          }
+        } else {
+          turn.offlineSince = null;
+          ctx.touch?.();
+        }
         // feat/agent-credits: a Codex version that puts its rate limits in the event stream too.
         if (!apiKey && line.includes('"rate_limits"')) {
           const reading = codexReadingOfEvent(ev);

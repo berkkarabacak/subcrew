@@ -13,7 +13,9 @@ export function liveSession(project) {
   const run = db.prepare(`SELECT agent, started_at, cost_usd, started_by_kind, started_by, started_by_id
     FROM runs WHERE id = ? AND project_id = ? AND status = 'running'`).get(id, project.id);
   if (!run) return null;
-  const { done, total } = planCounts(project.id);
+  const plan = planCounts(project.id);
+  // A plan with every step done says nothing about the work going on now: the pill then shows "Working".
+  const { done, total } = plan.done < plan.total ? plan : { done: 0, total: 0 };
   const message = assistant.get(id);
   if (message) message.content = redact(message.content).trim().slice(0, 180);
   return {
