@@ -449,19 +449,23 @@ test('the real server renames, pins, soft-deletes and restores chats and refuses
     assert.equal(currentProject.fresh_pending, true, 'a previously requested fresh session stays requested');
 
     await ok('DELETE', `/api/projects/${p.id}/conversations/${first}`, { page: 'delete-before-new-run' });
-    const newer = await call(port, 'POST', `/api/projects/${p.id}/chat`, { message: '[fake:activity] A newer chat' });
+    const newer = await call(port, 'POST', `/api/projects/${p.id}/chat`, { message: '[fake:activity] [fake:parallel] A newer chat' });
     assert.equal(newer.status, 200, JSON.stringify(newer.json));
     assert.notEqual(newer.json.conversationId, first);
     const finished = await waitForHttpRun(port, newer.json.runId);
     assert.equal(finished.test_outcome, 'unknown', 'the tool only returned "ok"');
+    assert.equal(finished.earlier_tests_failed, false);
     // Reopening an older chat uses the stored command and output, even with a missed timing flag.
     const updateLog = db.prepare('UPDATE run_logs SET content = ? WHERE run_id = ? AND seq = ?');
-    const [step] = finished.steps;
+    const [step, earlier] = finished.steps;
+    assert.ok(earlier.result_seq < step.result_seq);
+    updateLog.run('ℹ fail 1', finished.id, earlier.result_seq);
     updateLog.run("$ /bin/bash -lc 'ulimit -c 0; timeout 180 npm test | tail'", finished.id, step.log_seq);
     updateLog.run('ℹ tests 15\nℹ pass 15\nℹ fail 0', finished.id, step.result_seq);
     db.prepare('UPDATE run_steps SET is_test = 0 WHERE run_id = ?').run(finished.id);
     const saved = await ok('GET', `/api/projects/${p.id}/conversations/${newer.json.conversationId}`);
     assert.equal(saved.runs[0].test_outcome, 'passed');
+    assert.equal(saved.runs[0].earlier_tests_failed, true);
     await ok('POST', `/api/projects/${p.id}/conversations/${first}/restore`, { page: 'restore-after-new-run' });
     currentProject = await ok('GET', `/api/projects/${p.id}`);
     assert.equal(currentProject.conversation_id, newer.json.conversationId, 'restoring an older chat never displaces a newer run');

@@ -30,12 +30,10 @@ const RUNNERS = [
   String.raw`(?:npm|pnpm|yarn)\s+(?:run\s+)?run-browsers`,
   String.raw`(?:\.{0,2}[\\/])?(?:[\w.-]+[\\/])*run-browsers(?:\.\w+)?`,
 ];
-const TEST_COMMAND = new RegExp(String.raw`^${PREFIX}(${RUNNERS.join('|')})(?=\s|$)`, 'i');
+const TEST_COMMAND = new RegExp(String.raw`^${PREFIX}(?:${RUNNERS.join('|')})(?=\s|$)`, 'i');
 const NON_RUN = /\s['"]?(?:--(?:check|help|version|list(?:-?tests)?|collect-only|co|no-run|dry-?run|if-present)|-h)(?:=|['"]|\s|$)|\bvitest\s+list\b|\bnode\s+-c\b/i;
 
-// No files or filters means the full suite. Keep name filters separate so
-// an unfiltered rerun of the files can cover a filtered failure.
-function testScope(label) {
+export function isTestCommand(label) {
   const script = String(label ?? '').trim()
     .replace(/^(?:\$|PS>|>|Bash|Shell|PowerShell)\s+/i, '')
     .replace(/(?:^|[ \t]+)#.*$/gm, '')
@@ -47,30 +45,14 @@ function testScope(label) {
   // Keep quoted arguments together, including search patterns containing | or ;.
   // A clipped label can still have a complete command before the pipe.
   for (const part of script.match(/(?:'[^']*'?|"(?:\\.|[^"\\])*"?|\\.|[^'"\\;|&()\n])+/g) ?? []) {
-    const filters = [];
     const command = part.trim()
       .replace(/\btimeout\s+(?:-k|--kill-after)\s+/g, 'timeout --kill-after=')
-      .replace(/\s+(--test-name-pattern|--test-skip-pattern|--testNamePattern|-t|-k)(?:=|\s+)("[^"]*"|'[^']*'|\S+)/g,
-        (_, flag, name) => { filters.push(flag + '=' + name.replace(/^(['"])(.*)\1$/, '$2')); return ''; })
+      .replace(/\s+(?:--test-name-pattern|--test-skip-pattern|--testNamePattern|-t|-k)(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/g, '')
       .replace(/\s+(--(?:import|require|loader|test-reporter|test-concurrency)|-r)\s+/g, ' $1=');
-    const match = TEST_COMMAND.exec(command);
-    if (!match || NON_RUN.test(command)) continue;
-    const files = [];
-    const args = command.slice(match[0].length).replace(/\s+\d*>>?\s*("[^"]*"|'[^']*'|\S+)/g, '');
-    for (const token of args.match(/'[^']*'|"[^"]*"|\S+/g) ?? []) {
-      const arg = token.replace(/^(['"])(.*)\1$/, '$2').replace(/^\.\//, '');
-      if (/^(?:--|-q|--runInBand|--watch=false|--test-concurrency=\d+|--(?:import|require|test-reporter)=\S+)$/.test(arg)) continue;
-      if (arg.startsWith('-')) filters.push(arg);
-      else files.push(arg);
-    }
-    filters.push(...match[1].match(/--test-(?:only|shard)\S*/g) ?? []);
-    if (/\stest[:-]|(?:run-browsers|browser-)[\w.-]*$/i.test(match[1])) filters.push(match[1]);
-    return { files, filter: filters.sort().join(' ') };
+    if (TEST_COMMAND.test(command) && !NON_RUN.test(command)) return true;
   }
-  return null;
+  return false;
 }
-
-export const isTestCommand = label => testScope(label) !== null;
 
 // Ignore test names such as "✔ handles exit code 1" when matching runner summaries.
 const FAILED = /^(?:\(?(?:command ended with )?exit code[: ]+-?[1-9]|(?:#|ℹ) fail [1-9]|(?:tests? |test result: )?fail(?:ed)?\b)/im;
@@ -81,41 +63,48 @@ const NODE_ZERO_FAILURES = /^(?:#|ℹ) fail 0\s*$/m;
 const PASSED_COUNT = /^(?:=+\s*|Tests?:?\s+)?[1-9]\d* (?:tests? )?passed(?:, \d+ (?:total|skipped|todo|warnings?|failed))*(?: in [\d.]+s| \(\d+\))?(?:\s*=+)?$/im;
 const RUST_PASS = /^test result: ok\. [1-9]\d* passed; 0 failed\b/im;
 
-/** Walk backwards so later completed batches can cover the files of an earlier run. */
-export function testOutcome(steps, logs) {
-  const lines = steps.length ? new Map(logs.map(log => [log.seq, log])) : null;
-  const later = [];
-  let outcome = null;
-  for (let i = (steps.length || logs.length) - 1; i >= 0; i--) {
-    const step = steps[i];
-    if (step && step.kind !== 'command') continue;
-    const command = step ? lines.get(step.log_seq) : logs[i];
-    if (command && command.type !== 'tool') continue;
-    const scope = testScope(command?.content ?? step?.label);
-    if (scope === null) continue;
-    // Concurrent commands cannot repair one another.
-    const end = step?.result_seq ?? step?.log_seq ?? i;
-    const covered = file => later.some(run => run.start > end && (!run.filter || run.filter === scope.filter)
-      && (!run.files.length || run.files.includes(file)));
-    if (scope.files.length ? scope.files.every(covered) : covered(null)) continue;
-    // Older logs without step IDs can only pair an isolated call with its following result.
-    const result = step ? lines.get(step.result_seq)
-      : ['tool', 'memory'].includes(logs[i - 1]?.type) ? null : logs[i + 1];
-    if (step?.status === 'failed' || step?.exit_code || result?.type === 'tool_error') return 'failed';
-    const ok = step ? step.status === 'ok' : result?.type === 'tool_result';
-    const output = result?.type === 'tool_result' ? String(result.content) : '';
-    const text = output.replace(/\x1b\[[\d;]*m|\uFE0F/g, '').replace(/^[ \t]+|[ \t]+$/gm, '');
-    // An old end clip has no final summary. Never combine counts on opposite sides of a gap.
-    const clipped = /\[\d+ more characters\]\s*$/.test(text);
-    if (!clipped && (FAILED.test(text) || FAILED_COUNT.test(text))) return 'failed';
-    if (ok) later.push({ ...scope, start: step?.log_seq ?? i });
-    const tail = text.slice(Math.max(0, text.lastIndexOf(RESULT_GAP)));
-    const summary = (NODE_PASS.test(tail) && NODE_ZERO_FAILURES.test(tail)) || PASSED_COUNT.test(tail) || RUST_PASS.test(tail);
-    if (!ok || clipped || !summary || INCOMPLETE.test(tail)) outcome = 'unknown';
-    else outcome ??= 'passed';
-  }
-  return outcome;
+function commandOutcome(step, result) {
+  if (step?.status === 'failed' || step?.exit_code || result?.type === 'tool_error') return 'failed';
+  if (result?.type !== 'tool_result') return 'unknown';
+  const text = String(result.content).replace(/\x1b\[[\d;]*m|\uFE0F/g, '').replace(/^[ \t]+|[ \t]+$/gm, '');
+  // An old end clip has no final summary. Never combine counts on opposite sides of a gap.
+  if (/\[\d+ more characters\]\s*$/.test(text)) return 'unknown';
+  if (FAILED.test(text) || FAILED_COUNT.test(text)) return 'failed';
+  const tail = text.slice(Math.max(0, text.lastIndexOf(RESULT_GAP)));
+  if ((step && step.status !== 'ok') || INCOMPLETE.test(tail)) return 'unknown';
+  const summary = (NODE_PASS.test(tail) && NODE_ZERO_FAILURES.test(tail)) || PASSED_COUNT.test(tail) || RUST_PASS.test(tail);
+  return summary ? 'passed' : 'unknown';
 }
+
+/** The last test to finish determines the badge. Keep earlier failures visible separately. */
+export function testResults(steps, logs) {
+  const outcomes = [];
+  if (steps.length) {
+    const lines = new Map(logs.map(log => [log.seq, log]));
+    const commands = steps.filter(step => step.kind === 'command').sort((a, b) => {
+      if (a.result_seq != null && b.result_seq != null) return a.result_seq - b.result_seq;
+      // Silent commands may have no result line.
+      if (a.ended_at && b.ended_at && a.ended_at !== b.ended_at) return ms(a.ended_at) - ms(b.ended_at);
+      return (a.result_seq ?? a.log_seq) - (b.result_seq ?? b.log_seq);
+    });
+    for (const step of commands) {
+      const command = lines.get(step.log_seq);
+      if (command && command.type !== 'tool') continue;
+      if (isTestCommand(command?.content ?? step.label)) outcomes.push(commandOutcome(step, lines.get(step.result_seq)));
+    }
+  } else {
+    // Older logs can only pair an isolated call with its immediately following result.
+    for (const [i, log] of logs.entries()) {
+      if (log.type !== 'tool' || !isTestCommand(log.content)) continue;
+      const parallel = ['tool', 'memory'].includes(logs[i - 1]?.type);
+      outcomes.push(commandOutcome(null, parallel ? null : logs[i + 1]));
+    }
+  }
+  const test_outcome = outcomes.pop() ?? null;
+  return { test_outcome, earlier_tests_failed: outcomes.includes('failed') };
+}
+
+export const testOutcome = (steps, logs) => testResults(steps, logs).test_outcome;
 
 /** The first line of a step's log text, redacted, at most 200 characters. */
 export function stepLabel(text) {

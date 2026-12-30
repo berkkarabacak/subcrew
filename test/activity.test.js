@@ -152,14 +152,19 @@ const summary = 'ℹ tests 15\nℹ pass 15\nℹ fail 0';
 
 // Exercise the same logs with and without run_steps. Old timing flags can be wrong.
 function checkOutcome(expected, ...runs) {
+  checkResults(expected, false, ...runs);
+}
+
+function checkResults(test_outcome, earlier_tests_failed, ...runs) {
   const logs = [];
   const steps = runs.map(([command, output, error]) => {
     const log_seq = logs.push({ seq: logs.length + 1, type: 'tool', content: command });
     const result_seq = logs.push({ seq: logs.length + 1, type: error ? 'tool_error' : 'tool_result', content: output });
     return { kind: 'command', log_seq, result_seq, status: error ? 'failed' : 'ok', exit_code: error ? 1 : 0 };
   });
-  assert.equal(activity.testOutcome(steps, logs), expected, JSON.stringify(runs));
-  assert.equal(activity.testOutcome([], logs), expected, JSON.stringify(runs));
+  const expected = { test_outcome, earlier_tests_failed };
+  assert.deepEqual(activity.testResults(steps, logs), expected, JSON.stringify(runs));
+  assert.deepEqual(activity.testResults([], logs), expected, JSON.stringify(runs));
 }
 
 test('wrapped test commands need runner summaries, even on a successful exit', () => {
@@ -208,44 +213,20 @@ test('escaped quotes keep search patterns inside their arguments in a double-quo
   }
 });
 
-test('a later covering run supersedes a failure even if its successful output was cut off', () => {
+test('the last result stands on its own and preserves a warning about any earlier failure', () => {
   const failure = [wrappedNode, '(exit code 1)', true];
-  const retry = ['$ node --test ./test/a.test.js', summary];
-  checkOutcome('passed', failure, retry);
-  checkOutcome('unknown', failure, ['$ timeout -k 6 240 node --test test/a.test.js > report.log 2>&1', '']);
-  checkOutcome('passed', ['$ node --test test/a.test.js > old.log 2>&1', '1 failed'], retry);
-  checkOutcome('failed', retry, failure);
-  checkOutcome('failed', failure, [filteredNode, summary]);
-  checkOutcome('failed', failure, ['$ npm test -- test/b.test.js', summary]);
-  checkOutcome('failed', failure, ['$ npm run test:unit', summary]);
-  checkOutcome('failed', failure, ['$ node --test --test-name-pattern=only', summary]);
-  checkOutcome('failed', failure, ['$ node --test-name-pattern=only --test', summary]);
-  checkOutcome('unknown', failure, [clippedSuite, 'ok']);
-  checkOutcome('unknown', failure, [wrappedNode, 'running… [3205 more characters]']);
-  checkOutcome('failed', failure, [filteredNode, 'running… [3205 more characters]']);
-  checkOutcome('failed', failure, [filteredNode, '2 failed'], retry);
-  checkOutcome('passed', failure, [filteredNode, '2 failed'], [clippedSuite, summary]);
-  checkOutcome('passed', ['$ node --test a.js b.js', '2 failed'], ['$ node --test b.js a.js', summary]);
-  checkOutcome('failed', ['$ npm test', '2 failed'], retry);
-});
-
-test('later tests can cover failed files together, but a narrower filter cannot', () => {
-  const group = ['$ node --test a.js b.js c.js', '2 failed'];
-  const ab = ['$ node --test b.js ./a.js', summary];
-  const c = ['$ node --test c.js', summary];
-  const more = '$ node --test --test-concurrency=1 d.js c.js a.js b.js';
-  const filtered = '$ node --test --test-name-pattern="one case" a.js b.js';
-  checkOutcome('passed', group, [more, summary]);
-  checkOutcome('unknown', group, [more, 'ok']);
-  checkOutcome('passed', group, ab, c);
-  checkOutcome('unknown', group, ab, [c[0], 'ok']);
-  checkOutcome('passed', group, ['$ node --test a.js', summary], ['$ node --test b.js', summary], c);
-  checkOutcome('failed', group, ab);
-  checkOutcome('failed', group, c, [filtered, summary]);
-  checkOutcome('passed', [filtered, '1 failed'], ab);
-  checkOutcome('unknown', [filtered, '1 failed'], [ab[0], 'ok']);
-  checkOutcome('failed', [filtered, '1 failed'], [filtered.replace('one case', 'other case'), summary]);
-  checkOutcome('failed', group, ab, c, [ab[0], '1 failed'], c);
+  const broadFailure = ['$ npm test', 'ℹ pass 869\nℹ fail 1'];
+  const retry = ['$ node --test-name-pattern="one case" --test test/b.test.js', summary];
+  const unclear = [filteredNode, 'running… [3205 more characters]'];
+  checkResults('passed', true, failure, [clippedSuite, 'ℹ tests 879\nℹ pass 870\nℹ fail 0']);
+  checkResults('passed', true, broadFailure, retry);
+  checkResults('passed', true, failure, [filteredNode, summary], [wrappedNode, summary]);
+  checkResults('unknown', true, failure, retry, unclear);
+  checkResults('unknown', true, broadFailure, ['$ timeout -k 6 240 node --test test/a.test.js > report.log 2>&1', '']);
+  checkResults('failed', false, retry, failure);
+  checkResults('failed', true, failure, broadFailure);
+  checkResults('unknown', false, retry, unclear);
+  checkResults('passed', false, unclear, retry, ['$ cat log', '1 failed', true]);
 });
 
 test('command logs preserve the end within the same budget and only trust a complete final summary', () => {
@@ -280,11 +261,21 @@ test('parallel commands use their own result, and ambiguous older logs stay uncl
   assert.equal(activity.testOutcome([{ ...step, result_seq: null }], [cmd, pass]), 'unknown');
   assert.equal(activity.testOutcome([{ ...step, kind: 'edit' }], logs), null);
   const suite = { ...step, log_seq: 2, result_seq: 3 };
-  assert.equal(activity.testOutcome([step, suite], [cmd, { ...read, content: clippedSuite }, pass, fail]), 'failed');
+  const tests = [cmd, { ...read, content: clippedSuite }];
+  assert.deepEqual(activity.testResults([step, suite], [...tests, pass, fail]),
+    { test_outcome: 'failed', earlier_tests_failed: false });
+  // The first command to start finishes last. Keep the failed second command visible.
+  assert.deepEqual(activity.testResults([step, suite], [...tests, { ...fail, seq: 3 }, { ...pass, seq: 4 }]),
+    { test_outcome: 'passed', earlier_tests_failed: true });
   const retry = { ...suite, log_seq: 5, result_seq: null };
   const retried = [...logs, { ...cmd, seq: 5 }];
-  assert.equal(activity.testOutcome([step, retry], retried), 'unknown');
-  assert.equal(activity.testOutcome([step, { ...retry, status: 'cancelled' }], retried), 'failed');
+  assert.deepEqual(activity.testResults([step, retry], retried),
+    { test_outcome: 'unknown', earlier_tests_failed: true });
+  // A silent command has an end time but no result line.
+  const silent = { ...step, result_seq: null, ended_at: '2026-12-30T12:01:00Z' };
+  const earlier = { ...suite, ended_at: '2026-12-30T12:00:00Z' };
+  assert.deepEqual(activity.testResults([silent, earlier], [...tests, { ...fail, seq: 3 }]),
+    { test_outcome: 'unknown', earlier_tests_failed: true });
   const said = { type: 'assistant', content: '$ npm test\nTests passed' };
   for (const lines of [[said], [said, pass], [{ type: 'memory', content: '$ npm test' }, pass]]) {
     assert.equal(activity.testOutcome([], lines), null);
