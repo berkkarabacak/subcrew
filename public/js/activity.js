@@ -37,7 +37,7 @@ export const STEP_KIND_LABELS = {
   command: 'Command', edit: 'Edit', read: 'Read', search: 'Search', web: 'Web', memory: 'Memory', mcp: 'Tool', other: 'Step',
 };
 /** What the agent is doing while a step of this kind runs (the live working line). */
-const STEP_VERBS = {
+export const STEP_VERBS = {
   command: 'Running a command', edit: 'Editing a file', read: 'Reading a file', search: 'Searching', web: 'Looking on the web',
   memory: 'Using its memory', mcp: 'Using a tool', other: 'Using a tool',
 };

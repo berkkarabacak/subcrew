@@ -1016,6 +1016,7 @@ async function executeRun(project, runId, ctx, initialLog) {
             if (project.agent === 'openai') addOpenAiSpend.run(currentMonthKey(), added);
             else addOpenRouterSpend.run(currentMonthKey(), added);
           });
+          emit('work', { runId, projectId, cost: total });
           if (!wasPaused && budgetPaused(project.agent)) emit('budget-paused', { agent: project.agent });
         },
       }), ctx).catch((err) => {

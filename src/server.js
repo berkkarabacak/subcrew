@@ -60,6 +60,7 @@ import {
 // feat/agent-stand-in: the availability watcher lets messages go that waited for an agent, and gives idle projects
 // back to their own agent.
 import { releaseWaitingForAgent, swapHomeIfIdle } from './runner.js';
+import { liveSession } from './liveSession.js';
 // feat/idle-projects: since when a project has had nothing to do, and why; "keep going" continues its plan by itself.
 import { idleFacts, idleProjects } from './idle.js';
 import { startKeepGoing, sweepSoon as keepGoingSoon, keepGoingOff, KEEP_GOING_NOTES } from './keepGoing.js';
@@ -740,7 +741,13 @@ app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'toda
 // ?days=14 (1-90): the Usage page's "Day by day" covers that many days, whatever the period.
 app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query, { history: true }), labels: 'owner', availabilityNow: availabilityFacts() })));
 
-app.get('/api/projects', wrap(() => listProjects().map(projectSummary)));
+app.get('/api/projects', wrap((req) => {
+  const projects = listProjects().map(projectSummary);
+  if (req.query.live === '1') {
+    for (const p of projects) if (p.active_run_id) p.live = liveSession(p);
+  }
+  return projects;
+}));
 
 // feat/idle-projects: the projects that worked lately (or keep going) and have nothing to do now, for the Usage page.
 app.get('/api/idle-projects', wrap(() => idleProjects(listProjects()).map((f) => {

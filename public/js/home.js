@@ -1,4 +1,4 @@
-// The start page: a message box that starts a new chat, what needs the owner, what works now, and the chats.
+// The start page: a message box that starts a new chat, what needs the owner and the chats.
 import { $, $$, api, esc, state, icon, toast, agentAvatar, agentLabel, timeAgo } from './util.js';
 import { AGENTS, AGENT_PROBLEMS, agentProblem } from './agents.js';
 import { availabilitySentence, waitsForAgent } from './availability.js';
@@ -14,7 +14,7 @@ const REDRAW_MS = 30_000;
 const DRAFT = 'home';
 const LAST_PROJECT = 'homeProject';
 
-const chatHref = (project, chat = project.sidebar_conversation_id) => `#/project/${project.id}${chat == null ? '' : `/chat/${chat}`}`;
+const chatHref = ({ id, sidebar_conversation_id: chat }) => `#/project/${id}${chat == null ? '' : `/chat/${chat}`}`;
 
 /** The projects that can take work, the latest activity first. */
 export const usableProjects = (projects) => projectLists(projects, []).get(0).filter((p) => !p.run_blocked_reason);
@@ -62,17 +62,6 @@ export function needsYou({ projects = [], agents = {}, agentsAvailability, setti
   return rows;
 }
 
-/** The projects an agent works on now. `chats`: their chats by project (GET /api/sidebar-conversations). */
-export function workingNow(projects, chats = {}) {
-  return projects.filter((p) => p.active_run_id).map((p) => ({
-    agent: p.agent,
-    title: p.name,
-    text: chats[p.id]?.find(({ id }) => id === p.active_conversation_id)?.title ?? '',
-    at: p.last_run?.started_at,
-    href: chatHref(p, p.active_conversation_id),
-  }));
-}
-
 const rowHtml = ({ agent, page, title, text, href }, time) => `<li${page ? ` data-page="${page}"` : ''}><a href="${esc(href)}">
     ${agentAvatar(agent, 14)}<span class="home-row-text"><b>${esc(title)}</b> ${esc(text)}</span>${time ? `<time>${esc(time)}</time>` : ''}</a></li>`;
 
@@ -106,7 +95,6 @@ function lastProject() {
 export function mountHome(view, { loadAgents, onDelete }) {
   let closed = false;
   let projects = state.projects.length ? state.projects : null; // null: not loaded yet
-  let chats = {};
   let agents = {};
   let chosen = lastProject();
   let allNeeds = false;
@@ -119,7 +107,6 @@ export function mountHome(view, { loadAgents, onDelete }) {
       ${state.guest ? '' : boxHtml()}
     </div>
     ${partHtml('home-needs', 'Needs you')}
-    ${partHtml('home-working', 'Working now')}
     <div id="home-chats"></div>
   </div>`;
   if (!state.guest) wireBox();
@@ -242,17 +229,13 @@ export function mountHome(view, { loadAgents, onDelete }) {
         ? `<button type="button" class="linklike" id="home-all-needs">${allNeeds ? 'Show fewer' : `Show all ${needs.length}`}</button>` : '';
       drawPart('home-needs', allNeeds ? needs : needs.slice(0, NEEDS_SHOWN), timeAgo, more);
     }
-    drawPart('home-working', workingNow(projects ?? [], chats), (at) => `Started ${timeAgo(at)}`);
   }
 
   async function loadProjects() {
     const mine = ++request;
     const loaded = await api('GET', '/api/projects');
-    const busy = loaded.filter((p) => p.active_run_id).map((p) => p.id);
-    const titles = busy.length ? await api('GET', `/api/sidebar-conversations?projects=${busy.join(',')}`).catch(() => ({})) : {};
     if (closed || mine !== request) return;
     projects = loaded;
-    chats = titles;
     draw();
     // Asking the agents can take a while: the rest of the page does not wait for it.
     if (!state.guest) loadAgents().then((info) => {

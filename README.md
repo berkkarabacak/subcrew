@@ -24,7 +24,7 @@ Nothing else. The app downloads everything else it needs by itself the first tim
 **Home** is where work starts. Write what you want in the message box, choose the project (it remembers your last choice) and press Enter: it starts a new chat there. Below the box:
 
 - **Needs you** shows only what waits for you: agents that are not signed in, out of usage or out of credit, projects whose last session failed or reached a limit in the last 7 days, and messages that are held until you send them.
-- **Working now** shows the chats an agent works on at the moment.
+- Open the **agents pill** at the top of any page to see live work and plan progress. Select an agent to open its chat.
 - **Your chats** lists the chats of all projects.
 
 The numbers (sessions, time and cost) are on the **Usage** page.

@@ -1,5 +1,6 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { emit } from './events.js';
 import { memoryStore } from './memory.js';
 
 // The same two tools are offered to every agent: in-process for Claude, over HTTP (src/mcpHttp.js) for Kimi and
@@ -42,7 +43,13 @@ export const searchInputShape = {
 
 /** Tool handlers bound to one project. changedBy is recorded in version history; onWrite gets every written path. */
 export function memoryHandlers(projectId, { changedBy, onWrite }) {
-  const store = memoryStore(projectId, { changedBy, onWrite });
+  const store = memoryStore(projectId, {
+    changedBy,
+    onWrite(path) {
+      onWrite?.(path);
+      if (path === '/memories/plan.md') emit('memory-changed', { projectId });
+    },
+  });
   return {
     async memory(args) {
       const { text, isError } = store.execute(args);

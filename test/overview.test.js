@@ -1,4 +1,4 @@
-// The start page (public/js/home.js): which rows "Needs you" and "Working now" show. And the files the sign-in page may load.
+// The start page (public/js/home.js): which rows "Needs you" shows. And the files the sign-in page may load.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { removeFolder } from './fixtures/remove-folder.mjs';
-import { needsYou, workingNow, usableProjects } from '../public/js/home.js';
+import { needsYou, usableProjects } from '../public/js/home.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-overview-'));
@@ -90,15 +90,6 @@ test('while an agent is out, its row stands for the failed sessions of its proje
   assert.deepEqual(needs({ projects: [project(1, 'failed'), project(2, 'failed')], agentsAvailability: { kimi } }).map((r) => r.title), ['Kimi']);
 });
 
-test('"Working now" links to the chat the agent is in', () => {
-  const busy = project(1, 'running', { active_run_id: 5, active_conversation_id: 12 });
-  const chats = { 1: [{ id: 11, title: 'Old' }, { id: 12, title: 'Paint the fence' }] };
-  assert.deepEqual(workingNow([busy, project(2, 'success')], chats).map((r) => [r.title, r.text, r.at, r.href]), [
-    ['Project 1', 'Paint the fence', ago(3), '#/project/1/chat/12'],
-  ]);
-  assert.equal(workingNow([{ ...busy, active_conversation_id: null }])[0].href, '#/project/1');
-});
-
 test('the project picker offers what can take work, the latest activity first', () => {
   const list = [project(1, 'success', { last_run: { status: 'success', ended_at: ago(9) } }), project(2, 'success'), project(3, 'success', { run_blocked_reason: 'Retired.' })];
   assert.deepEqual(usableProjects(list).map((p) => p.id), [2, 1]);
@@ -119,7 +110,7 @@ test('the sign-in page may load every file its moving colours need, and nothing 
     for (const [, target] of source.matchAll(/^import\s[^;]*?from\s*["'](\.[^"']+)["']/gm)) walk(new URL(target, `http://x${url}`).pathname);
   };
   for (const url of ['/js/login.js', '/js/colours.js', '/vendor/paper-shaders/shader-mount.js', '/vendor/paper-shaders/shaders/mesh-gradient.js']) walk(url);
-  for (const url of ['/js/home.js', '/js/motion.js', '/home.css', '/vendor/paper-shaders/index.js']) {
+  for (const url of ['/js/agentsPill.js', '/agents-pill.css', '/js/home.js', '/js/motion.js', '/home.css', '/vendor/paper-shaders/index.js']) {
     assert.equal(isOpenPath('GET', url), false, url);
   }
 });
