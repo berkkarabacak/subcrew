@@ -11,6 +11,7 @@ import { CONTINUE_PLAN_MESSAGE } from './idle.js';
 import { logStepKind, stepTime, stepTimesOf, stepTimeText, stepsTimeSuffix, workingStepText } from './activity.js';
 import { modelLabel, modelName } from './modelLabels.js';
 import { DRAFT_PREFIX, mayKeepDrafts } from './drafts.js';
+import { resultActions, resultReply, splitReply } from './result.js';
 
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
@@ -85,7 +86,7 @@ export async function renderChat(el, project, conversationId, { stale = () => fa
   for (const run of data?.runs ?? []) addTurn(run);
   renderQueue();
   renderWorking();
-  if (writable) wireComposer(isNew);
+  if (writable) wireComposer();
   $('#restore-chat', el)?.addEventListener('click', async (e) => {
     const button = e.currentTarget;
     button.disabled = true;
@@ -127,6 +128,8 @@ export async function focusChatRun(runId, logId, stale) {
   }
   if (view !== shown || stale()) return;
   if (target) {
+    const more = $('details.result-more', target);
+    if (logId && more) more.open = true;
     target.scrollIntoView({ block: logId ? 'center' : 'start' });
     target.classList.add('highlight');
     setTimeout(() => target.classList.remove('highlight'), 2500);
@@ -280,6 +283,7 @@ function addTurn(run, { prepend = false } = {}) {
   else turns.append(el);
   const turn = {
     run, el, body: $('.turn-body', el), end: $('.turn-end', el), lastSeq: 0, group: null,
+    reply: resultReply(run),
     // feat/activity-log: step records by log line, the step rows shown, the newest step, and the step that waits for
     // the next line to estimate its time.
     steps: stepTimesOf(run), rows: new Map(), live: null, gap: null,
@@ -299,7 +303,9 @@ function addTurn(run, { prepend = false } = {}) {
 
 function updateTurn(run) {
   const turn = view.turns.get(run.id);
+  if (turn.run.status !== 'running' && run.status === 'running') return turn;
   turn.run = run;
+  turn.reply = resultReply(run);
   for (const [seq, step] of stepTimesOf(run)) turn.steps.set(seq, step);
   for (const e of run.logs ?? []) appendEntry(turn, e);
   const groups = new Set();
@@ -344,17 +350,18 @@ function entryHtml(turn, e) {
     case 'user':
       return `<div class="msg user" data-log="${e.seq}"><div class="bubble" title="${esc(fmtTime(e.ts))}">${esc(e.content)}</div></div>`;
     case 'assistant':
+      if (turn.reply?.seq === e.seq) return '';
       return `<div class="msg agent" data-log="${e.seq}">${agentAvatar(agent)}<div class="prose markdown">${md(relativize(e.content, view.project.folder))}</div></div>`;
     case 'prompt':
       return turn.run.user_message ? '' : `<details class="instructions"><summary>Instructions the app gave ${agentLabel(agent)}</summary><pre>${esc(e.content)}</pre></details>`;
     case 'warning':
-      return e.content === 'Stopped by the owner.' ? '' : `<div class="note warn">${icon('alert', 14)}<span>${esc(e.content)}</span></div>`;
+      return e.content === 'Stopped by the owner.' ? '' : `<div class="note warn" data-log="${e.seq}">${icon('alert', 14)}<span>${esc(e.content)}</span></div>`;
     case 'system':
       // A new chat is obviously a fresh session; other reasons (a changed model, a long session) are worth showing.
       if (turn.run.user_message && /^Starting a fresh .*\((no previous session|a fresh session was requested)\)/.test(e.content)) return '';
-      return SHOWN_SYSTEM.test(e.content) ? `<div class="note">${esc(e.content)}</div>` : '';
+      return SHOWN_SYSTEM.test(e.content) ? `<div class="note" data-log="${e.seq}">${esc(e.content)}</div>` : '';
     default:
-      // "error" and "result" are summed up in the line under the run.
+      // "error" and "result" are summed up at the end of the run.
       return '';
   }
 }
@@ -488,6 +495,29 @@ function filesHtml(changed) {
   return `<div class="files">${items.join('')}</div>`;
 }
 
+export function resultHtml(run, reply, folder) {
+  if (!reply) return '';
+  const { lead, more, decision } = splitReply(relativize(reply.text, folder));
+  return `<div class="result-reply"${reply.seq != null ? ` data-log="${esc(reply.seq)}"` : ''}>
+    ${lead ? `<div class="prose markdown">${md(lead)}</div>` : ''}
+    ${more ? `<details class="result-more"><summary>More from the agent</summary><div class="prose markdown">${md(more)}</div></details>` : ''}
+    ${decision ? `<div class="result-decision"><strong>For you</strong><div class="prose markdown">${md(decision)}</div></div>` : ''}
+  </div>
+  <div class="result-checks">
+    <details class="result-files">
+      <summary>${esc(run.changed_count)} file${run.changed_count === 1 ? '' : 's'} changed</summary>
+      ${filesHtml(run.changed_files)}
+    </details>
+    ${testHtml(run.test_outcome)}
+  </div>`;
+}
+
+function testHtml(outcome) {
+  if (outcome === 'passed') return '<strong class="tests-passed">Tests passed</strong>';
+  if (outcome === 'failed') return '<strong class="tests-failed">Tests failed</strong>';
+  return '<span>No tests seen</span>';
+}
+
 /** feat/agent-stand-in: "Kimi answered because ChatGPT is out of usage." on a turn another agent did. */
 function answeredHtml(run) {
   const own = ownAgent(view.project);
@@ -516,7 +546,6 @@ function renderTurnEnd(turn) {
     isSubscription(agent) ? null : r.cost_usd != null ? fmtCost(r.cost_usd) : null,
   ].filter(Boolean);
   const changed = r.changed_count ?? 0;
-  const canRestore = r.restore_available && !view.project.active_run_id;
   const github = r.github;
   const repo = view.project.github_repo ? `https://github.com/${view.project.github_repo}` : null;
   const githubLinks = repo && github?.commit ? [
@@ -524,34 +553,79 @@ function renderTurnEnd(turn) {
     `<a href="${esc(repo)}/tree/${encodeURIComponent(github.branch)}" target="_blank" rel="noopener">${esc(github.branch)}</a>`,
     `<a href="${esc(repo)}/commit/${esc(github.commit)}" target="_blank" rel="noopener">${esc(github.commit.slice(0, 10))}</a>`,
   ].filter(Boolean) : [];
+  // Replace the live reply and GitHub note with their finished versions, once.
+  if (turn.reply?.seq != null) $(`[data-log="${turn.reply.seq}"]`, turn.body)?.remove();
+  if (githubLinks.length || github?.error) {
+    const note = r.logs?.findLast((l) => (l.type === 'system' && l.content.startsWith('Saved to GitHub:')) ||
+      (l.type === 'warning' && l.content === `Not saved to GitHub: ${github.error}`));
+    if (note) $(`[data-log="${note.seq}"]`, turn.body)?.remove();
+  }
+  turn.end.classList.toggle('result-card', changed > 0);
   turn.end.innerHTML = `
+    ${resultHtml(r, turn.reply, view.project.folder)}
     <div class="end-row ${esc(r.status)}">
       <span class="end-head">${head}</span>
       ${starter}
       ${facts.length ? `<span class="end-facts">${facts.map(esc).join(' · ')}</span>` : ''}
-      ${changed ? `<button type="button" class="linklike" data-files>${icon('file', 13)} ${changed} file${changed === 1 ? '' : 's'} changed</button>` : ''}
-      ${canRestore && (changed || r.status !== 'success') ? `<button type="button" class="linklike" data-restore>${icon('undo', 13)} Undo: restore the folder to before this</button>` : ''}
+      ${!changed && r.test_outcome ? testHtml(r.test_outcome) : ''}
+      <button type="button" class="small" data-restore hidden>Undo</button>
+      <button type="button" class="small" data-continue hidden>Continue</button>
     </div>
     ${github?.error ? `<div class="end-error">Not saved to GitHub: ${esc(github.error)}</div>` : githubLinks.length ? `<div class="end-note">Saved to GitHub: ${githubLinks.join(' · ')}</div>` : ''}
     ${r.error && !['success', 'stopped', 'interrupted', 'limit_reached'].includes(r.status) ? `<div class="end-error">${esc(r.error)}</div>` : ''}
     ${answeredHtml(r)}
-    ${r.agent_note ? `<div class="end-note">The agent did not write a progress note, so the app added one to the project's memory.</div>` : ''}
-    <div class="end-files" hidden>${filesHtml(r.changed_files)}</div>`;
-  turn.end.querySelector('[data-files]')?.addEventListener('click', () => {
-    const box = turn.end.querySelector('.end-files');
-    box.hidden = !box.hidden;
+    ${r.agent_note ? `<div class="end-note">The agent did not write a progress note, so the app added one to the project's memory.</div>` : ''}`;
+  $('[data-restore]', turn.end).addEventListener('click', () => restoreBefore(r));
+  $('[data-continue]', turn.end).addEventListener('click', async () => {
+    const shown = view;
+    if (shown.continuing) return;
+    shown.continuing = true;
+    refreshActions();
+    try {
+      await sendChat('continue', resultContext());
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      shown.continuing = false;
+      if (shown === view) refreshActions();
+    }
   });
-  turn.end.querySelector('[data-restore]')?.addEventListener('click', () => restoreBefore(r));
+}
+
+function resultContext() {
+  return {
+    expected_conversation_id: view.conversationId,
+    expected_last_run_id: Math.max(...view.turns.keys()),
+    expected_folder: view.project.folder,
+  };
+}
+
+function refreshActions() {
+  const busy = Boolean(view.continuing || view.restoring || view.project.active_run_id || activeTurn());
+  for (const turn of view.turns.values()) {
+    if (turn.run.status === 'running') continue;
+    const { undo, resume } = resultActions(turn.run, { ...view, guest: state.guest, busy });
+    const restore = $('[data-restore]', turn.end);
+    const next = $('[data-continue]', turn.end);
+    restore.disabled = restore.hidden = !undo;
+    next.disabled = next.hidden = !resume;
+  }
 }
 
 async function restoreBefore(run) {
+  const shown = view;
+  const expected = resultContext();
   const ok = await confirmModal(
     'Restore the project folder?',
     `The folder <b>${esc(view.project.folder)}</b> will be put back exactly as it was before this session started. All changes made since then (by this session, later sessions or yourself) will be lost. The project's memory is not changed.`,
     'Restore folder'
   );
-  if (!ok) return;
-  const r = await attempt(() => api('POST', `/api/runs/${run.id}/restore`));
+  if (!ok || view !== shown || shown.restoring) return;
+  shown.restoring = true;
+  refreshActions();
+  const r = await attempt(() => api('POST', `/api/runs/${run.id}/restore`, expected));
+  shown.restoring = false;
+  if (view === shown) refreshActions();
   if (!r) return;
   if (r.problems?.length) toast(`Folder restored, but ${r.problems.length} file(s) are open in another program and could not be replaced: ${r.problems.slice(0, 3).join(', ')}`, 'error');
   else if (r.github?.error) toast(`Folder restored. Not saved to GitHub: ${r.github.error}`, 'error');
@@ -566,6 +640,7 @@ async function loadEarlier(firstRunId) {
   if (!data || view !== shown) return null;
   const height = view.scroll.scrollHeight;
   for (const run of [...data.runs].reverse()) addTurn(run, { prepend: true });
+  refreshActions();
   view.scroll.scrollTop += view.scroll.scrollHeight - height;
   const box = $('.earlier', view.el);
   if (!data.earlier) box?.remove();
@@ -584,6 +659,7 @@ function activeTurn() {
 
 function renderWorking() {
   if (!view) return;
+  refreshActions();
   const box = $('#working', view.el);
   const turn = activeTurn();
   renderComposerState();
@@ -819,7 +895,32 @@ export function saveDraft(key, text) {
   }
 }
 
-function wireComposer(isNew) {
+// Continue uses the ordinary chat route, leaving any unsent draft alone.
+async function sendChat(message, options, onSent) {
+  const shown = view;
+  const { projectId, conversationId: conversation } = shown;
+  const isNew = conversation === 'new';
+  const r = await api('POST', `/api/projects/${projectId}/chat`, { message, new_conversation: isNew, ...options });
+  onSent?.();
+  if (view !== shown) return;
+  if (r.queued) {
+    view.sent.add(r.item.id);
+    if (!(view.project.queued ?? []).some((m) => m.id === r.item.id)) view.project.queued = [...(view.project.queued ?? []), r.item];
+    renderQueue();
+  } else if (isNew || r.conversationId !== conversation) {
+    location.hash = `#/project/${projectId}/chat/${r.conversationId}`;
+  } else {
+    view.project.active_run_id = r.runId;
+    refreshActions();
+    const run = await api('GET', `/api/runs/${r.runId}`);
+    if (view !== shown) return;
+    addTurn(run);
+    renderWorking();
+    scrollToBottom(true);
+  }
+}
+
+function wireComposer() {
   const form = $('#composer', view.el);
   const input = $('#composer-input', view.el);
   const send = $('#composer-send', view.el);
@@ -852,28 +953,12 @@ function wireComposer(isNew) {
     const message = input.value.trim();
     if (!message || send.disabled) return;
     send.disabled = true;
-    const projectId = view.projectId;
-    const conversation = view.conversationId;
     try {
-      const r = await api('POST', `/api/projects/${projectId}/chat`, { message, new_conversation: isNew });
-      saveDraft(key, '');
-      if (!view || view.projectId !== projectId || view.conversationId !== conversation) return;
-      input.value = '';
-      resize();
-      if (r.queued) {
-        view.sent.add(r.item.id);
-        if (!(view.project.queued ?? []).some((m) => m.id === r.item.id)) view.project.queued = [...(view.project.queued ?? []), r.item];
-        renderQueue();
-      } else if (isNew || r.conversationId !== conversation) {
-        location.hash = `#/project/${projectId}/chat/${r.conversationId}`;
-      } else {
-        view.project.active_run_id = r.runId;
-        const run = await api('GET', `/api/runs/${r.runId}`);
-        if (!view || view.conversationId !== conversation) return;
-        addTurn(run);
-        renderWorking();
-        scrollToBottom(true);
-      }
+      await sendChat(message, {}, () => {
+        saveDraft(key, '');
+        input.value = '';
+        resize();
+      });
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -954,7 +1039,6 @@ export function chatProjectUpdated(project) {
   renderWorking();
   renderComposerHint();
   mountComposerChoices();
-  for (const turn of view.turns.values()) if (turn.run.status !== 'running') renderTurnEnd(turn);
 }
 
 /** A queued message started a run: if it was written in this "new chat" view, follow it into its conversation. */

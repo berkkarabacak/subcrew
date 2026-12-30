@@ -25,7 +25,7 @@ const {
   conversationTitle, cleanConversationTitle, getConversation, updateConversation, setConversationDeleted,
   listConversations, allConversations, recentConversations, setConversationOrder, MAX_CONVERSATION_TITLE,
 } = await import('../src/conversations.js');
-const { startRun, stopAllRuns, activeRunId, queueMessage, clearQueue } = await import('../src/runner.js');
+const { startRun, stopAllRuns, activeRunId, queueMessage, queuedMessages, clearQueue } = await import('../src/runner.js');
 const { guestAllows, isOpenPath } = await import('../src/auth.js');
 
 const express = (await import('express')).default;
@@ -296,6 +296,53 @@ async function waitForHttpRun(port, runId) {
   return assert.fail('the HTTP run did not finish in time');
 }
 
+test('a result action cannot switch chats, queue behind a new chat or undo a newer run by mistake', async t => {
+  const { app } = await import('../src/server.js');
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const port = server.address().port;
+  const p = make('Result checks');
+  const id = conversation(p.id, 'Previous work');
+  setProjectFields(p.id, { conversation_id: id, session_id: 'older-session' });
+  db.prepare('UPDATE runs SET session_id = ? WHERE id = ?').run('older-session', id);
+  const { createRestorePoint } = await import('../src/restorePoints.js');
+  const snapshot = await createRestorePoint(p, id, 1);
+  assert.equal(snapshot.type, 'zip');
+  db.prepare('UPDATE runs SET restore_ref = ? WHERE id = ?').run(JSON.stringify(snapshot), id);
+  const marker = path.join(p.folder, 'later.txt');
+  fs.writeFileSync(marker, 'keep');
+  const post = (url, body) => call(port, 'POST', url, body);
+  const expected = { expected_conversation_id: id, expected_last_run_id: id };
+  const resume = () => post('/api/projects/' + p.id + '/chat', { ...expected, message: 'continue' });
+  const undo = () => post('/api/runs/' + id + '/restore', expected);
+  const refuse = async action => assert.equal((await action()).status, 409);
+  await t.test('changed folder', () => refuse(() => post('/api/runs/' + id + '/restore', { ...expected, expected_folder: 'elsewhere' })));
+  const newer = conversation(p.id, 'A later turn');
+  db.prepare('UPDATE runs SET conversation_id = ? WHERE id = ?').run(id, newer);
+  await t.test('later turn since Undo was opened', () => refuse(undo));
+  setProjectFields(p.id, { conversation_id: newer });
+  await t.test('older chat', () => refuse(undo));
+  setProjectFields(p.id, { conversation_id: id });
+  assert.ok(fs.existsSync(marker), 'stale Undo must leave later work alone');
+  await t.test('Continue on a stale result', () => refuse(resume));
+  db.prepare('DELETE FROM runs WHERE id = ?').run(newer);
+  setProjectFields(p.id, { conversation_id: id, fresh_pending: 1 });
+  await t.test('a fresh conversation is due', () => refuse(resume));
+  setProjectFields(p.id, { conversation_id: id, fresh_pending: 0 });
+  const { pauseNewWork, resumeNewWork } = await import('../src/settings.js');
+  pauseNewWork();
+  try {
+    await t.test('server paused for an update', () => refuse(resume));
+    assert.deepEqual(queuedMessages(p.id), []);
+  } finally { resumeNewWork(); }
+  queueMessage(p.id, 'Different chat', { newConversation: true });
+  await t.test('queued new conversation', () => refuse(resume));
+  assert.equal(queuedMessages(p.id).length, 1);
+  clearQueue(p.id);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE project_id = ?').get(p.id).n, 1);
+});
+
 test('the real server renames, pins, soft-deletes and restores chats and refuses unsafe requests', async () => {
   const p = make('Web chats');
   const other = make('Another web project');
@@ -402,10 +449,13 @@ test('the real server renames, pins, soft-deletes and restores chats and refuses
     assert.equal(currentProject.fresh_pending, true, 'a previously requested fresh session stays requested');
 
     await ok('DELETE', `/api/projects/${p.id}/conversations/${first}`, { page: 'delete-before-new-run' });
-    const newer = await call(port, 'POST', `/api/projects/${p.id}/chat`, { message: 'A newer chat' });
+    const newer = await call(port, 'POST', `/api/projects/${p.id}/chat`, { message: '[fake:activity] A newer chat' });
     assert.equal(newer.status, 200, JSON.stringify(newer.json));
     assert.notEqual(newer.json.conversationId, first);
-    await waitForHttpRun(port, newer.json.runId);
+    const finished = await waitForHttpRun(port, newer.json.runId);
+    assert.equal(finished.test_outcome, 'passed');
+    const saved = await ok('GET', `/api/projects/${p.id}/conversations/${newer.json.conversationId}`);
+    assert.equal(saved.runs[0].test_outcome, 'passed');
     await ok('POST', `/api/projects/${p.id}/conversations/${first}/restore`, { page: 'restore-after-new-run' });
     currentProject = await ok('GET', `/api/projects/${p.id}`);
     assert.equal(currentProject.conversation_id, newer.json.conversationId, 'restoring an older chat never displaces a newer run');
@@ -437,6 +487,8 @@ test('the real server renames, pins, soft-deletes and restores chats and refuses
     const running = await call(port, 'POST', `/api/projects/${other.id}/chat`, { message: '[fake:slow] Keep this chat running' });
     assert.equal(running.status, 200, JSON.stringify(running.json));
     assert.equal(running.json.conversationId, foreign);
+    const busy = await call(port, 'POST', `/api/projects/${other.id}/chat`, { message: 'continue', expected_conversation_id: foreign });
+    assert.equal(busy.status, 409);
     const { chats } = await ok('GET', '/api/chats');
     assert.deepEqual(chats.filter((c) => c.running).map((c) => [c.id, c.project_id, c.project]), [[foreign, other.id, other.name]]);
     assert.equal(chats[0].id, foreign, 'the chat that works now is the last active one');
@@ -447,6 +499,17 @@ test('the real server renames, pins, soft-deletes and restores chats and refuses
     await ok('POST', `/api/projects/${other.id}/stop`);
     const stopped = await waitForHttpRun(port, running.json.runId);
     assert.equal(stopped.status, 'stopped');
+
+    const endpoint = `/api/projects/${p.id}`;
+    const stale = await call(port, 'POST', endpoint + '/chat', { message: 'continue', expected_conversation_id: first });
+    assert.equal(stale.status, 409);
+    const current = newer.json.conversationId;
+    const started = await ok('POST', endpoint + '/chat', { message: 'continue', expected_conversation_id: current });
+    assert.equal(started.conversationId, current);
+    const continued = await waitForHttpRun(port, started.runId);
+    assert.equal(continued.user_message, 'continue');
+    const chat = await ok('GET', endpoint + '/conversations/' + current);
+    assert.equal(chat.runs.at(-1).test_outcome, continued.test_outcome);
 
     for (const by of ['delete-noncurrent', 'restore-page', 'delete-current', 'restore-current', 'long-title']) {
       await stream.waitFor('sidebar-changed', by);

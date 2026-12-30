@@ -1,4 +1,5 @@
 import { $, esc } from './util.js';
+import { AGENTS, moreAgentIds } from './agents.js';
 import { agentIcon } from './agentIcons.js';
 import { settingsIcon } from './icons.js';
 import { searchSettings, settingsAvailable, SETTINGS_GROUPS, SETTINGS_PAGES } from './settingsCatalog.js';
@@ -16,9 +17,10 @@ export function agentReadiness(agent, settings, agents, availability) {
   const status = agents?.[agent];
   const resting = availability ? restingLabel(availability[agent])
     : status?.paused_by_cap ? 'Monthly cap reached' : status?.outOfUsage ? 'Out of usage' : null;
-  if (agent === 'claude' || agent === 'openrouter' || agent === 'openai') {
-    const masked = agent === 'claude' ? settings?.has_api_key : agent === 'openai' ? settings?.openai_key_masked : settings?.openrouter_key_masked;
-    if (!masked) return ['needed', 'API key needed'];
+  if (status?.error) return ['needed', 'Could not check this agent'];
+  const keySetting = AGENTS.find(({ id }) => id === agent)?.keySetting;
+  if (keySetting) {
+    if (!settings?.[keySetting]) return ['needed', 'API key needed'];
     return resting ? ['resting', resting] : ['ready', 'Ready'];
   }
   if (!status) return resting ? ['resting', resting] : ['unknown', 'Status not checked'];
@@ -27,9 +29,43 @@ export function agentReadiness(agent, settings, agents, availability) {
   return resting ? ['resting', resting] : ['ready', 'Ready'];
 }
 
+const MORE_KEY = 'runner.settings.more';
+const everyday = new Set(['general', 'limits', 'task-levels', 'account', 'alerts']);
+
+function groupedLinks(item, { flags, agents, settings }, errors) {
+  const otherAgents = moreAgentIds(settings, agents, flags.recentAgents);
+  const sections = { app: '', agents: '', otherAgents: '', more: '' };
+  function section(page) {
+    const { agent } = SETTINGS_PAGES[page];
+    if (!agent) return everyday.has(page) || errors.has(page) ? 'app' : 'more';
+    const status = agents?.[agent];
+    const fact = flags.agentsAvailability?.[agent];
+    // Missing setup needs attention when a project depends on it. Always surface sign-outs and outages.
+    if (errors.has(page) || status?.error || (status?.installed && status.loggedIn === false) ||
+        status?.outOfUsage || status?.paused_by_cap || fact?.available === false ||
+        flags.counts?.[agent] || fact?.projects) return 'agents';
+    return otherAgents.has(agent) ? 'otherAgents' : 'agents';
+  }
+  for (const { title, pages } of SETTINGS_GROUPS) {
+    const visible = pages.filter((page) => settingsAvailable(SETTINGS_PAGES[page], flags));
+    for (const [part, group] of Object.entries(Object.groupBy(visible, section))) {
+      sections[part] += `<div class="settings-group"><h3>${esc(title)}</h3>${group.map((page) => item(page)).join('')}</div>`;
+    }
+  }
+  const fold = (id, label, body) => body
+    ? `<details class="settings-fold" id="${id}"><summary id="${id}-toggle">${label}</summary>${body}</details>` : '';
+  return sections.app + sections.agents + fold('settings-agents', 'More agents', sections.otherAgents) +
+    fold('settings-more', 'More', sections.more);
+}
+
 export function settingsNavigation(sidebar, { back, getContext, onCurrentRow }) {
   const list = () => $('#settings-links', sidebar);
   const input = () => $('#settings-search', sidebar);
+  const open = { 'settings-more': false, 'settings-agents': false };
+  const closedOn = {};
+  try { open['settings-more'] = localStorage.getItem(MORE_KEY) === '1'; } catch {}
+  const errors = new Set();
+  let observer;
   let lastMarkup;
   function draw() {
     if (!list() || sidebar.hidden) return;
@@ -54,18 +90,32 @@ export function settingsNavigation(sidebar, { back, getContext, onCurrentRow }) 
       markup = results.length ? results.map((result) => item(result.page, result.row, result.title)).join('')
         : '<p class="settings-no-match" role="status">No settings match</p>';
     } else {
-      // A group with nothing to show here (a Member sees only Your account) is left out, heading and all.
-      markup = SETTINGS_GROUPS.map((group) => [group, group.pages.filter((page) => settingsAvailable(SETTINGS_PAGES[page], flags))])
-        .filter(([, pages]) => pages.length)
-        .map(([group, pages]) => `<div class="settings-group"><h3>${esc(group.title)}</h3>
-        ${pages.map((page) => item(page)).join('')}</div>`).join('');
+      markup = groupedLinks(item, { flags, agents, settings }, errors);
     }
     if (lastMarkup !== markup) {
       const links = list();
-      const focused = links.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
+      const focused = links.contains(document.activeElement) ? document.activeElement : null;
+      const selector = focused && (focused.id ? `#${focused.id}` : `a[href="${focused.getAttribute('href')}"]`);
       links.innerHTML = markup;
       lastMarkup = markup;
-      if (focused && !matchMedia('(max-width: 760px)').matches) $(`a[href="${focused}"]`, links)?.focus({ preventScroll: true });
+      for (const id of Object.keys(open)) {
+        const fold = $(`#${id}`, sidebar);
+        if (!fold) continue;
+        // Deep links reveal their group without changing the saved preference.
+        const target = selector && $(selector, fold);
+        fold.open = open[id] || (closedOn[id] !== route && Boolean($('[aria-current]', fold))) ||
+          Boolean(target && target.tagName === 'A');
+        let opened = fold.open;
+        fold.addEventListener('toggle', () => {
+          if (fold.open === opened || !fold.isConnected) return;
+          opened = open[id] = fold.open;
+          closedOn[id] = opened ? null : route;
+          if (id === 'settings-more') {
+            try { localStorage.setItem(MORE_KEY, opened ? '1' : '0'); } catch {}
+          }
+        });
+      }
+      if (selector) $(selector, links)?.focus({ preventScroll: true });
     }
   }
 
@@ -101,7 +151,20 @@ export function settingsNavigation(sidebar, { back, getContext, onCurrentRow }) 
       draw();
     },
     draw,
-    unmount() { sidebar.replaceChildren(); },
+    watchErrors(root, page) {
+      observer?.disconnect();
+      const check = () => {
+        const bad = Boolean($('.field-msg.bad:not(:empty), [aria-invalid="true"]', root));
+        if (bad === errors.has(page)) return;
+        if (bad) errors.add(page);
+        else errors.delete(page);
+        draw();
+      };
+      observer = new MutationObserver(check);
+      observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'aria-invalid'] });
+      check();
+    },
+    unmount() { observer?.disconnect(); sidebar.replaceChildren(); },
   };
 }
 

@@ -72,7 +72,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.4.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.5.0"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
@@ -240,6 +240,16 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 - An MCP client whose connection was cut can call `wait_for_reply` again with the same ticket. If a backup restore was
   interrupted, upload that backup again.
 
+### Alerts
+
+Use **Settings → Alerts** on the HTTPS site. Each person chooses their devices and whether to use their confirmed account email. Web Push uses the browser’s push service. It needs no separate service account. Allow outgoing HTTPS to the push services and keep the site’s public address correct for email links. Subcrew uses the existing mail server only while **Sign-in and email** has email turned on.
+
+Keep `/data/app/vapid.key` private and persistent with the app data. Subcrew creates this signing key when someone first opens Alerts. The database holds subscriptions, preferences and pending alerts. Downloadable backups omit all of these. If the key is lost or the site address changes, remove the old devices and turn them on again. Signing everyone out revokes the devices linked to their sessions.
+
+On failure, `deploy/release.sh` saves an empty `alert-release-*` or `alert-update-*` file under `/var/lib/agent-runner-release`. A background task calls `docker exec agent-runner node src/cli.js alert-failure` with the kind and a commit ID, program version or preparation step. It sends no log or commit text. The release keeps its own exit status and never waits for delivery. If the app is down or too old to accept the report, the next timer or manual release retries it even if there is nothing to build. To retry just the reports, run `/opt/agent-runner/deploy/release.sh send-alerts` as root. The file disappears once the app accepts the report. The server groups nearby alerts for about 12 seconds, retries complete delivery failures twice at two-minute intervals and remembers sent events for 30 days.
+
+To check the setup, turn on a device, send a test alert, then close the page while an app chat finishes. Press its notification and check that the same chat opens. For email, check the account address and the mail test in **Sign-in and email**.
+
 ### Releases on the server, without GitHub Actions
 
 Since the end of December 2026 GitHub Actions is not used, so this server tests and releases by itself. It needs
@@ -257,8 +267,9 @@ Since the end of December 2026 GitHub Actions is not used, so this server tests 
   the result names them.
 - `install` also refreshes `/usr/local/sbin/agent-runner-deploy`: run it again after `deploy/auto-deploy.sh` changed.
 - What failed is not tried again by itself. `status` says so and names the log in `/var/lib/agent-runner-release/failed`.
-- **Not tested here:** Windows, ARM64, HTTPS with `deploy/https.sh`, `shellcheck` and the Flow helper's Chromium test.
-  Run `npm test` on a Windows computer before merging.
+- **Not tested by this server:** Windows, ARM64, HTTPS with `deploy/https.sh`, `shellcheck` and the Chromium tests for the app and Flow helper.
+  The owner's Windows laptop runs `scripts/windows-tests.ps1` separately and publishes the **Windows tests** commit status.
+  Releases do not wait for that laptop, because it may be off. See **Windows tests on the laptop** below.
 - **Agent programs:** every 6 hours it takes new versions that are at least 6 hours old, one program at a time, tests
   them the same way and releases them. The server cannot write to GitHub, so such an update is a commit on this server
   only, on top of `main`. Each later release puts these commits on top of the new `main`; where `main` changed the same
@@ -272,6 +283,33 @@ Since the end of December 2026 GitHub Actions is not used, so this server tests 
   still released. To stay on the older version, run `deploy/release.sh uninstall` first.
 - If GitHub Actions works again, both ways can stay on: `agent-runner-deploy` runs one update at a time, answers
   "Up to date" for a commit that already runs and never goes back to an older `main`.
+
+### Windows tests on the laptop
+
+This is separate from the server release timer and never blocks a release. It checks the newest `main` and open pull
+requests whose author is the repository owner and whose head branch is in that same repository, never a fork. Every
+exact commit gets a **Windows tests** status on GitHub: `pending`, then `success`, `failure` or `error`. An interrupted
+run leaves only a pending status and is tried again; a commit with a final result is not.
+
+On the owner's Windows laptop, install Node.js 24 LTS, Git and GitHub CLI, put them and npm on `PATH`, and run
+`gh auth login` as the normal user. From a project checkout, using Windows PowerShell 5.1:
+
+| What | Command |
+|---|---|
+| Install or update the hidden 15-minute task | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-tests.ps1 install` |
+| One look now | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-tests.ps1 run` |
+| Last commits checked, failures and files that needed a repeat | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-tests.ps1 status` |
+| Turn automatic checks off | `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-tests.ps1 uninstall` |
+
+No administrator rights are needed. The task runs only as the signed-in normal user, never starts on battery and never
+overlaps another run. It waits at most five minutes for a quieter processor, runs below normal priority and has a
+two-hour overall limit. Files run one at a time; only failed files are retried, up to three total tries. Processes it
+started, including their children, are stopped when the limit is reached.
+
+The clone, installed script and results are under `%LOCALAPPDATA%\SubcrewWindowsTests`. Dependencies are refreshed with
+`npm ci` only when `package-lock.json` changes. Full logs are local in `logs`, last 20 only; GitHub gets a one-line
+description with no token or private path. Run `install` again after changing the script so the scheduled copy is
+updated. `uninstall` leaves the clone, results and logs for troubleshooting.
 
 ### Automatic updates from GitHub
 

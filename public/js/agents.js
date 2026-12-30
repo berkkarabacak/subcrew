@@ -2,10 +2,19 @@ export const AGENTS = [
   { id: 'codex', page: 'chatgpt', label: 'ChatGPT', subscription: true, description: 'Uses your ChatGPT subscription through Codex CLI. No per-use cost.' },
   { id: 'kimi', page: 'kimi', label: 'Kimi', subscription: true, description: 'Uses your Kimi subscription through Kimi Code CLI. No per-use cost.' },
   { id: 'antigravity', page: 'antigravity', label: 'Antigravity', subscription: true, description: 'Uses your Google AI plan through Antigravity CLI.' },
-  { id: 'openai', page: 'openai', label: 'OpenAI API', subscription: false, description: 'Uses Codex CLI with your OpenAI API key. You pay per use from OpenAI platform credits.' },
-  { id: 'claude', page: 'claude', label: 'Claude', subscription: false, description: 'Uses your Anthropic API key. You pay per use.' },
-  { id: 'openrouter', page: 'openrouter', label: 'OpenRouter', subscription: false, description: 'Pays per use from your OpenRouter credits.' },
+  { id: 'openai', page: 'openai', label: 'OpenAI API', subscription: false, keySetting: 'openai_key_masked', description: 'Uses Codex CLI with your OpenAI API key. You pay per use from OpenAI platform credits.' },
+  { id: 'claude', page: 'claude', label: 'Claude', subscription: false, keySetting: 'has_api_key', description: 'Uses your Anthropic API key. You pay per use.' },
+  { id: 'openrouter', page: 'openrouter', label: 'OpenRouter', subscription: false, keySetting: 'openrouter_key_masked', description: 'Pays per use from your OpenRouter credits.' },
 ];
+
+/** Both menus use the Usage page's 30-day totals, including runs by stand-ins. */
+export function moreAgentIds(settings, agents, recent) {
+  const configured = AGENTS.filter(({ id, subscription, keySetting }) =>
+    subscription ? agents?.[id]?.loggedIn : (settings?.[keySetting] ?? agents?.[id]?.ready));
+  // Keep the full list for first-time setup and while usage is unknown.
+  if (!configured.length || !recent) return new Set();
+  return new Set(AGENTS.filter((agent) => !configured.includes(agent) && !recent.has(agent.id)).map(({ id }) => id));
+}
 
 export const EFFORTS = {
   antigravity: { options: ['low', 'medium', 'high', 'xhigh', 'max'], default: null },

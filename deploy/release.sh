@@ -58,6 +58,48 @@ clean_up() {
   rm -rf "$WORK" "$PINS/node_modules"
 }
 
+# Save only the kind and a stable identifier. The CLI queues it in SQLite and
+# accepts repeats. Never hold the release lock or wait for Docker to report it.
+send_alerts() {
+  local file name
+  for file in "$STATE"/alert-{release,update}-*; do
+    [ -f "$file" ] || continue
+    name="${file##*/alert-}"
+    timeout -k 2s 15s docker exec agent-runner node src/cli.js alert-failure "${name%%-*}" "${name#*-}" || return 0
+    rm -f "$file" || true
+  done
+}
+
+# A oneshot service stops its children on exit. Give the sender its own
+# short-lived unit under the timer. A failed launch leaves the files in place.
+retry_alerts() {
+  local file
+  for file in "$STATE"/alert-*; do
+    [ -f "$file" ] || continue
+    if [ -n "${INVOCATION_ID:-}" ]; then
+      timeout 3s systemd-run --quiet --collect --no-block --setenv="STATE=$STATE" "$APP_DIR/deploy/release.sh" send-alerts && return 0
+    fi
+    send_alerts
+    return 0
+  done
+}
+
+failure_kind=release
+failure_id=preparation
+finish_run() {
+  local status=$? marker
+  if [ "$status" -ne 0 ] && [ "$status" -ne 143 ] && [ -n "$failure_id" ]; then
+    # Leave a durable marker before systemd stops the unit. No helper process
+    # runs in the foreground or inherits the lock. Never use free-form text.
+    [[ "$failure_id" =~ ^[a-zA-Z0-9._-]{1,128}$ ]] || failure_id=preparation
+    marker="$STATE/alert-$failure_kind-$failure_id"
+    [ -e "$marker" ] || : >"$marker" || true
+    retry_alerts </dev/null >/dev/null 2>&1 8>&- &
+  fi
+  clean_up
+  return "$status"
+}
+
 # One release at a time. "$1" = wait: after the one that runs now, else leave.
 start() {
   local free docker_root
@@ -71,10 +113,11 @@ start() {
     echo "Waiting for the release that is running now."
     flock 8
   fi
+  retry_alerts </dev/null >/dev/null 2>&1 8>&- &
   : >"$LOG"
   # A stop (for example a restart of the server) is no failure of the commit: it leaves before that is written down.
   trap 'exit 143' TERM INT HUP
-  trap clean_up EXIT
+  trap finish_run EXIT
   clean_up
   docker_root="$(docker info -f '{{.DockerRootDir}}')" || fail "Docker does not answer. Nothing was released."
   free="$(df -Pk "$docker_root" | awk 'NR == 2 { print int($4 / 1048576) }')"
@@ -90,8 +133,8 @@ build() {
   timeout 60m docker build -t "$IMAGE" "$WORK"
 }
 
-# The whole Linux test suite as a normal user, in a folder of its own, with none of the image's settings. Only the
-# test of the Flow helper in a real Chromium is left out: the image has no browser.
+# Run the Linux suite as a normal user in a separate folder with none of the image's settings.
+# The image has no browser, so the optional Chromium tests run in CI.
 # Some tests wait for programs and fail now and then on a busy computer, so files that failed get one second try, one
 # at a time. The result names them.
 run_tests() {
@@ -150,6 +193,7 @@ release() {
 # the same lines since then, main wins; the next look for agent updates brings anything newer back.
 release_main() {
   local main="$1" now="$2" update what log
+  failure_id="$main"
   git -C "$WORK" checkout --quiet --detach "$main"
   for update in $(git -C "$WORK" rev-list --reverse --author="$BOT_EMAIL" "$main..$now" 2>/dev/null); do
     commit_as_bot cherry-pick "$update" >>"$LOG" 2>&1 || git -C "$WORK" cherry-pick --skip >>"$LOG" 2>&1
@@ -169,6 +213,8 @@ commit_as_bot() { git -C "$WORK" -c user.name="Subcrew server" -c user.email="$B
 # Updates the first agent program that has a newer version, on top of what runs now. The next run takes the next one.
 update_agents() {
   local now="$1" key subject
+  failure_kind=update
+  failure_id="check-$now"
   if [ "$(git -C "$APP_DIR" rev-parse HEAD)" != "$now" ]; then
     echo "The version in $APP_DIR was changed by hand, so agent programs are not updated before the next release."
     return 0
@@ -183,6 +229,7 @@ update_agents() {
     "$(base_image "$WORK")" node agent-updates.mjs --apply >>"$LOG" 2>&1; then
     [ -s "$PINS/update" ] || fail "The look for new agent programs did not work. Log: $LOG"
     key="$(head -n 1 "$PINS/update")"
+    failure_id="$key"
     finish "FAILED: $key was not released: its files could not be prepared. Log: $FAILED/$key.log"
     cp "$LOG" "$FAILED/$key.log"
     return 1
@@ -192,6 +239,7 @@ update_agents() {
     return 0
   fi
   { read -r key && read -r subject; } <"$PINS/update"
+  failure_id="$key"
   cp "$PINS"/{Dockerfile,package.json,package-lock.json} "$WORK/"
   commit_as_bot commit --quiet -am "$subject"
   release "$key" "$(describe HEAD)"
@@ -201,6 +249,7 @@ by_hand() {
   local now main
   if [ -n "$1" ] && ! [[ "$1" =~ ^[0-9a-f]{7,40}$ ]]; then fail "Usage: deploy/release.sh [commit] | install | status | uninstall"; fi
   start wait
+  failure_id="" # Invalid manual input is not a failed release.
   now="$(deployed)"
   main="$(git -C "$WORK" rev-parse --verify --quiet "${1:-origin/main}^{commit}")" || fail "There is no commit $1."
   contains "$WORK" "$main" origin/main || fail "$1 is not on GitHub's main branch."
@@ -305,5 +354,6 @@ case "${1:-}" in
   uninstall) uninstall_it ;;
   status) status_it ;;
   timer) by_timer ;;
+  send-alerts) send_alerts ;;
   *) by_hand "${1:-}" ;;
 esac

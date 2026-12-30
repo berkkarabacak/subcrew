@@ -8,6 +8,8 @@ import express from 'express';
 import yazl from 'yazl';
 import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from './serverMode.js';
 import { agentLinkRequest, imagePath, imageVersion, mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
+import { mountAlerts } from './alertRoutes.js';
+import { startAlerts } from './alertWatcher.js';
 import { mountMemberLimits } from './memberLimits.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountSignInPages } from './signinPages.js';
@@ -77,7 +79,7 @@ import {
 } from './system.js';
 import { kimiCommand, invalidateKimiStatus, kimiSetupScript } from './agents/kimiInfo.js';
 // feat/activity-log: when the app started, stopped or was asleep.
-import { recordAppStart, recordAppStop, runStepTimes } from './activity.js';
+import { recordAppStart, recordAppStop, runStepTimes, testOutcome } from './activity.js';
 
 const EXIT_ALREADY_RUNNING = 3;
 const EXIT_RESTART = 75;
@@ -138,6 +140,7 @@ app.use((req, res, next) => {
   parse(req, res, next);
 });
 app.use((err, req, res, next) => {
+  if (/^\/api\/alerts(?:\/|$)/i.test(req.path)) return res.status(400).json({ error: 'Invalid alert request.' });
   if (req.viaAgentLink || err.body?.includes?.('arc_link_')) return res.status(err.status === 413 ? 413 : 400).json({ error: 'Invalid request.' });
   if (!/^\/api\/agents\/[^/]+\/accounts\/[^/]+\/login\/code\/?$/i.test(req.path)) return next(err);
   // The JSON parser's default error can include the submitted authorization code.
@@ -179,6 +182,8 @@ const wrap = (fn) => async (req, res) => {
     if (!res.headersSent) res.status(status).json({ error: message });
   }
 };
+
+mountAlerts(app, wrap);
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -223,6 +228,13 @@ function runRow(r) {
     restore_ref: restoreRef ? { type: restoreRef.type, commit: restoreRef.commit, warning: restoreRef.warning, files: restoreRef.files } : null,
     restore_available: branchIsCurrent && restorePointAvailable(restoreRef),
   };
+}
+
+const logsFor = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
+function chatRun(run, { labels = true } = {}) {
+  const logs = logsFor.all(run.id);
+  const steps = runStepTimes(run.id, { labels });
+  return { ...runRow(run), logs, steps, test_outcome: run.status === 'running' ? null : testOutcome(steps, logs) };
 }
 
 function currentPullRequest(project) {
@@ -522,7 +534,7 @@ async function updateSettingsFromBody(input) {
       continue;
     }
     // Sign-in and email settings are changed only through their own checked routes (src/signinSettings.js).
-    if (SIGN_IN_SETTINGS.includes(key)) continue;
+    if (key === 'vapid_key' || SIGN_IN_SETTINGS.includes(key)) continue;
     if (key in DEFAULTS && !['github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'signup_mode', 'web_address'].includes(key)) setSetting(key, value);
   }
   if (Object.keys(body).some(key => key.startsWith('picture_'))) pictureSettingsChanged();
@@ -997,6 +1009,19 @@ app.post('/api/projects/:id/run', wrap(async (req) => {
   return startRun(p.id, 'manual', { attribution: requestAttribution(req) });
 }));
 
+// Compare with the chat the user actually saw, after any asynchronous readiness
+// check or confirmation. Older clients and explicit restore-by-id still work.
+function checkResult(project, body, conversationId = project.conversation_id) {
+  const expected = body?.expected_conversation_id;
+  if (expected == null) return;
+  if (expected !== conversationId || project.conversation_id !== expected || projectFolderBusy(project.id) ||
+      (body.expected_folder != null && body.expected_folder !== project.folder) ||
+      (body.expected_last_run_id != null && body.expected_last_run_id !== db.prepare(
+        'SELECT MAX(id) AS id FROM runs WHERE project_id = ? AND conversation_id = ?').get(project.id, expected).id)) {
+    throw httpError(409, 'The project has changed or is busy. Check the latest session first.');
+  }
+}
+
 /**
  * A message from the owner in the chat. It starts the agent in the project's current conversation (or a new
  * conversation), or, while the agent is busy, it waits in the queue for its turn.
@@ -1008,7 +1033,12 @@ app.post('/api/projects/:id/chat', wrap(async (req, res) => {
   if (message.length > MAX_MESSAGE_LENGTH) throw httpError(400, `The message is too long (${message.length} characters, the limit is ${MAX_MESSAGE_LENGTH}).`);
   // Starting the agent needs it to be ready; a message that only joins the queue does not.
   if (!activeRunId(p.id) && !pausedSince()) await ensureAgentReady(p);
-  const r = sendMessage(p.id, message, { newConversation: Boolean(req.body?.new_conversation), attribution: requestAttribution(req) });
+  checkResult(requireProject(p.id), req.body);
+  const attribution = requestAttribution(req);
+  // A queued "continue" could go to a different conversation when it finally runs.
+  const r = req.body?.expected_conversation_id != null
+    ? startRun(p.id, 'chat', { message, attribution, expectedConversationId: req.body.expected_conversation_id })
+    : sendMessage(p.id, message, { newConversation: Boolean(req.body?.new_conversation), attribution });
   if (r.status === 'skipped') throw httpError(409, `The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
   // feat/agent-stand-in: accepted, but it waits until its agent is back (or another agent can take it).
   if (r.status === 'waiting') res.status(202);
@@ -1208,7 +1238,6 @@ app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
   if (req.query.summary === '1') return conversation;
   const cid = conversation.id;
   const { runs, earlier } = conversationRuns(p.id, cid, { before: Number(req.query.before) || null });
-  const logsFor = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
   return {
     id: cid,
     title: conversation.title,
@@ -1217,7 +1246,7 @@ app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
     pinned: conversation.pinned,
     deleted: conversation.deleted,
     // feat/activity-log: steps (by log line) give the chat each step's duration; the chat needs no labels.
-    runs: runs.map((r) => ({ ...runRow(r), logs: logsFor.all(r.id), steps: runStepTimes(r.id, { labels: false }) })),
+    runs: runs.map((r) => chatRun(r, { labels: false })),
   };
 }));
 
@@ -1379,15 +1408,15 @@ app.get('/api/projects/:id/runs', wrap((req) => {
 app.get('/api/runs/:id', wrap((req) => {
   const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(Number(req.params.id));
   if (!run) throw httpError(404, 'Run not found');
-  const logs = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq').all(run.id);
-  return { ...runRow(run), logs, steps: runStepTimes(run.id) }; // feat/activity-log: steps
+  return chatRun(run);
 }));
 
 /** Puts a project's folder back to how it was before run `runId` (the run's "Undo", or Claude Code). */
-async function restoreRunFolder(runId) {
+async function restoreRunFolder(runId, expected) {
   const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(Number(runId));
   if (!run) throw httpError(404, 'Run not found');
   const project = requireProject(run.project_id);
+  checkResult(project, expected, run.conversation_id);
   if (activeRunId(project.id)) throw httpError(409, 'A run is active on this project. Stop it before restoring.');
   const ref = parseJson(run.restore_ref, null);
   if (!restorePointAvailable(ref)) throw httpError(400, 'No restore point is available for this run.');
@@ -1410,7 +1439,7 @@ async function publishProject(project, cid) {
   return result;
 }
 
-app.post('/api/runs/:id/restore', wrap((req) => restoreRunFolder(req.params.id)));
+app.post('/api/runs/:id/restore', wrap((req) => restoreRunFolder(req.params.id, req.body)));
 
 // ---------- Sharing the app with family and friends ----------
 
@@ -1754,6 +1783,7 @@ try {
   console.warn('Could not migrate the Claude model setting:', error.message);
 }
 recordAppStart(getSetting('heartbeat'));
+startAlerts();
 recoverInterruptedRuns();
 startPictures();
 setInterval(drainQueues, 5_000).unref();

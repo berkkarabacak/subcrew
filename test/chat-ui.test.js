@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { resultActions, resultReply, splitReply } from '../public/js/result.js';
 import {
-  composerChoicesHtml, wireComposerChoices, githubCardHtml, composerHtml, summarizeSteps, SHOWN_SYSTEM,
+  composerChoicesHtml, wireComposerChoices, githubCardHtml, composerHtml, summarizeSteps, SHOWN_SYSTEM, resultHtml,
 } from '../public/js/chat.js';
 // feat/activity-log: step times in the chat.
 import {
@@ -267,4 +268,64 @@ test('the working line says what the newest step is doing, or how long since it 
   assert.equal(workingStepText({ kind: 'command', startMs: started, endMs: now - 12_000 }, now), 'Working · 12s since the last step');
   assert.equal(workingStepText(null, now), '', 'nothing before the first step');
   assert.equal(workingStepText({ kind: 'command', startMs: null }, now), '');
+});
+
+test('the result uses the final reply once and leaves earlier updates and queued answers alone', () => {
+  const assistant = { type: 'assistant', seq: 1, content: 'I will look into it.' };
+  const tool = { type: 'tool', seq: 2, content: 'Edit site.css' };
+  const answer = { type: 'assistant', seq: 3, content: 'Fixed the menu. Should I publish it?' };
+  assert.deepEqual(resultReply({ changed_count: 1, logs: [assistant, tool, answer, { type: 'memory' }], summary: answer.content }),
+    { seq: 3, text: answer.content });
+  assert.equal(resultReply({ changed_count: 1, logs: [assistant, tool] }).text, '');
+  assert.equal(resultReply({ changed_count: 1, logs: [answer, { type: 'user' }], summary: answer.content }).text, '');
+  assert.equal(resultReply({ changed_count: 1, summary: 'Saved reply.' }).text, 'Saved reply.');
+  assert.deepEqual(splitReply(answer.content), { lead: 'Fixed the menu.', more: '', decision: 'Should I publish it?' });
+});
+
+test('only an ending question or open decision is called out, with long details kept intact', () => {
+  const more = 'Detailed notes. '.repeat(60).trim();
+  const decision = '**Decision needed:** Choose the new colour.';
+  assert.deepEqual(splitReply(`Updated the menu.\n\n${more}\n\n${decision}`), { lead: 'Updated the menu.', more, decision });
+  assert.deepEqual(splitReply('Keep it?'), { lead: '', more: '', decision: 'Keep it?' });
+  for (const text of ['Fixed it.', 'Question? Already answered.', 'See \`a?\`', 'Next step: run the tests.', '']) {
+    assert.equal(splitReply(text).decision, '');
+  }
+});
+
+test('result actions follow the current writable chat, idle project and available restore point', () => {
+  const run = { status: 'success', conversation_id: 7, changed_count: 1, restore_available: true };
+  const options = { writable: true, guest: false, project: { conversation_id: 7 }, conversationId: 7, busy: false };
+  const neither = { undo: false, resume: false };
+  assert.deepEqual(resultActions(run, options), { undo: true, resume: true });
+  assert.deepEqual(resultActions(run, { ...options, project: { conversation_id: 7, queued: [{}] } }), { undo: true, resume: false });
+  assert.deepEqual(resultActions({ ...run, restore_available: false }, options), { undo: false, resume: true });
+  assert.deepEqual(resultActions({ ...run, status: 'running' }, options), neither);
+  assert.deepEqual(resultActions({ ...run, changed_count: 0 }, options), neither);
+  for (const overrides of [{ guest: true }, { writable: false }, { busy: true }, { conversationId: 8 }, { project: { conversation_id: 8 } }]) {
+    assert.deepEqual(resultActions(run, { ...options, ...overrides }), neither);
+  }
+});
+
+test('only changed, finished sessions get a card, with escaped text and a separate test outcome', (t) => {
+  const before = globalThis.window;
+  globalThis.window = {};
+  t.after(() => {
+    if (before === undefined) delete globalThis.window;
+    else globalThis.window = before;
+  });
+  const run = {
+    status: 'success', changed_count: 3, changed_files: { added: ['<img>'], changed: ['a&b'], removed: ['old.txt'] },
+    summary: 'Updated <script>. Tests passed!\n\nExtra details.\n\nKeep <this>?',
+  };
+  const render = (r) => resultHtml(r, resultReply(r));
+  const html = render(run);
+  assert.match(html, /No tests seen/);
+  assert.match(html, /<summary>3 files changed<\/summary>/);
+  assert.match(html, /\+ &lt;img&gt;.*~ a&amp;b.*− old.txt/);
+  assert.doesNotMatch(html, /<script>|<this>|<img>/);
+  for (const word of ['Updated', 'Extra details', 'Keep &lt;this&gt;']) assert.equal(html.split(word).length, 2);
+  assert.match(render({ ...run, test_outcome: 'passed' }), /class="tests-passed">Tests passed/);
+  assert.match(render({ ...run, test_outcome: 'failed' }), /class="tests-failed">Tests failed/);
+  assert.equal(render({ ...run, changed_count: 0 }), '');
+  assert.equal(render({ ...run, status: 'running' }), '');
 });

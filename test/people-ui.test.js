@@ -51,11 +51,12 @@ function withToasts(t) {
   t.after(() => { delete globalThis.document; });
 }
 
-test('an owner sees People and Your account, a Member only Your account, a guest and the desktop app neither', () => {
+test('an owner sees People and Your account, a Member sees Your account and Alerts, a guest and the desktop app neither', () => {
   assert.ok(visiblePages(owner).includes('people'));
   assert.ok(visiblePages(owner).includes('account'));
   assert.ok(visiblePages(owner).includes('general'));
-  assert.deepEqual(visiblePages(member), ['account']);
+  assert.deepEqual(visiblePages(member), ['account', 'alerts']);
+  assert.ok(!visiblePages(guest).includes('alerts'));
   assert.ok(!visiblePages(guest).includes('people'));
   assert.ok(!visiblePages(guest).includes('account'));
   assert.ok(visiblePages(guest).includes('general'), 'the demo login still sees the other pages, view only');

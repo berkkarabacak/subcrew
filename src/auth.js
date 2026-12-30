@@ -454,7 +454,7 @@ export function resetLoginLimits() {
 
 /** Reachable without signing in: the sign-in and account pages and their files, the new account APIs, and the health check. */
 const OPEN_PATHS = new Set([
-  '/login', '/signup', '/api/login', '/api/login/options', '/api/signup', '/api/ping', '/style.css', '/icon.png', '/icon.ico',
+  '/alerts-sw.js', '/manifest.webmanifest', '/login', '/signup', '/api/login', '/api/login/options', '/api/signup', '/api/ping', '/style.css', '/icon.png', '/icon.ico',
   '/js/login.js', '/js/signinPages.js', '/js/agentIcons.js', '/js/theme.js',
   // The moving colours beside the sign-in form.
   '/js/colours.js', '/vendor/paper-shaders/shader-mount.js', '/vendor/paper-shaders/vertex-shader.js',

@@ -43,6 +43,64 @@ export function isTestCommand(label) {
   return TEST_COMMAND.test(line);
 }
 
+// A shell pipeline or a recovery command can succeed even when the tests failed.
+// Only report the outcome of an identifiable test invocation, including Codex's shell wrapper.
+function directTest(label) {
+  const command = String(label).trim()
+    .replace(/^(?:\$|PS>|>|Bash|Shell|PowerShell)\s+/i, '')
+    .replace(/^(?:\S*\/)?(?:ba|z)?sh -l?c (['"])(.*)\1$/i, '$2')
+    .replace(/\s+# .*/, '')
+    .replace(/^cd [^;&|\n]+&&\s*/, '');
+  if (/[;&|\n`]|… \[\d+ more characters\]/.test(command)) return false;
+  if (/\s(?:--(?:help|version|list|listTests|collect-only|co|no-run|dry-run|if-present)|-h)(?:=|\s|$)/i.test(command)) return false;
+  const match = TEST_COMMAND.exec(command);
+  return match?.index === 0 && (!command[match[0].length] || /\s/.test(command[match[0].length]));
+}
+
+// A completed tool call can still describe failing tests. Old logs have no exit
+// status, so require a recognisable success summary in an unclipped result.
+function testResult(result, completed) {
+  if (result?.type === 'tool_error') return 'failed';
+  const text = result?.type === 'tool_result' ? result.content : '';
+  if (/\bexit code[: ]+-?[1-9]\d*\b|\b[1-9]\d* (?:tests? )?failed\b|^(?:#|ℹ) fail [1-9]|^(?:tests? )?fail(?:ed)?\b|\b(?:failures|errors): [1-9]/im.test(text)) return 'failed';
+  if (/\bno tests? (?:found|ran|collected)|^(?:#|ℹ) (?:tests|pass) 0\b|\b0 (?:tests? )?passed\b/im.test(text)) return null;
+  if (completed) return 'passed';
+  if (/… \[\d+ more characters\]/.test(text)) return null;
+  return (/^(?:#|ℹ) pass [1-9]/m.test(text) && /^(?:#|ℹ) fail 0\b/m.test(text)) ||
+    /\b[1-9]\d* (?:tests? )?passed\b|^test result: ok\. [1-9]/im.test(text) ? 'passed' : null;
+}
+
+/** Evidence from one run. A failed test stays visible even if another test passed. */
+export function testOutcome(steps, logs) {
+  let outcome = null;
+  if (steps.length) {
+    const lines = new Map(logs.map(l => [l.seq, l]));
+    for (const step of steps) {
+      if (step.kind !== 'command') continue;
+      const command = lines.get(step.log_seq);
+      if (!command && step.is_test && step.status === 'failed') return 'failed';
+      if (command?.type !== 'tool' || !directTest(command.content)) continue;
+      if (step.status === 'failed' || step.exit_code) return 'failed';
+      if (step.status !== 'ok') continue;
+      const verdict = testResult(lines.get(step.result_seq), true);
+      if (verdict === 'failed') return verdict;
+      if (verdict) outcome = verdict;
+    }
+    return outcome;
+  }
+
+  // Before step records, only an isolated tool call immediately followed by its
+  // result is unambiguous. Parallel calls can return in either order.
+  for (const [i, log] of logs.entries()) {
+    if (log.type !== 'tool' || !directTest(log.content)) continue;
+    if (['tool', 'memory'].includes(logs[i - 1]?.type)) continue;
+    const verdict = testResult(logs[i + 1], false);
+    if (verdict === 'failed') return verdict;
+    if (verdict) outcome = verdict;
+  }
+  return outcome;
+}
+
 /** The first line of a step's log text, redacted, at most 200 characters. */
 export function stepLabel(text) {
   if (text == null) return null;
@@ -368,7 +426,11 @@ export function acpThinking(steps) {
 
 const STOP_REASONS = { stopped: 'stopped', timeout: 'time_limit', stuck: 'stuck', looping: 'loop', shutdown: 'interrupted' };
 // The runner's own messages for a missing key or sign-in (runner.js executeRun).
-const AUTH_PROBLEMS = [/^No Claude API key is set\b/, /^No OpenRouter key is saved\b/, /^No .+ account is signed in\b/];
+const AUTH_PROBLEMS = [
+  /^No Claude API key is set\b/, /^No (?:OpenRouter|OpenAI API) key is saved\b/, /^No .+ account is signed in\b/,
+  /^(?:Kimi Code CLI|Codex CLI|Antigravity) is (?:installed but )?not signed in\b/,
+  /^(?:OpenAI|OpenRouter) rejected the API key\b/,
+];
 
 /** end_reason for a stop request (null: none). */
 export const stopEndReason = (stopReason) => STOP_REASONS[stopReason] ?? null;
@@ -489,7 +551,7 @@ export function sessionTiming(run) {
   return Object.keys(timing).length ? timing : undefined;
 }
 
-const stepTimes = db.prepare(`SELECT log_seq, kind, label, is_test, started_at, ended_at, duration_ms, status FROM run_steps
+const stepTimes = db.prepare(`SELECT log_seq, result_seq, exit_code, kind, label, is_test, started_at, ended_at, duration_ms, status FROM run_steps
   WHERE run_id = ? ORDER BY id`);
 /**
  * A run's steps for the owner's own pages (the chat and the session page): the log line each belongs to (log_seq),

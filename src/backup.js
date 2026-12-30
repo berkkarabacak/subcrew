@@ -14,7 +14,7 @@ import { pipeline } from 'node:stream/promises';
 import yazl from 'yazl';
 import yauzl from 'yauzl';
 import { db, now } from './db.js';
-import { TMP_DIR, DATA_DIR, PICTURE_DIR, PROJECTS_DIR, RESTORE_MARK, appVersion, isInside, samePath } from './paths.js';
+import { TMP_DIR, DATA_DIR, DB_BACKUP_DIR, PICTURE_DIR, PROJECTS_DIR, RESTORE_MARK, appVersion, isInside, samePath } from './paths.js';
 import { SERVER_MODE } from './serverMode.js';
 import { getSetting, setSetting, legacyClaudeChoice, saveClaudeChoice } from './settings.js';
 import {
@@ -63,6 +63,7 @@ export const PORTABLE_SETTINGS = {
 };
 /** Secrets: never in a backup. The manifest names them, so that a restore can say what to set again. */
 export const SECRET_SETTINGS = {
+  vapid_key: 'The Web Push signing key',
   api_key: 'The Claude API key',
   github_token: 'The GitHub token',
   openrouter_key: 'The OpenRouter API key',
@@ -85,6 +86,7 @@ export const LOCAL_SETTINGS = [
 ];
 /** Other secrets that are never in a backup (they are not settings). */
 const OTHER_SECRETS = {
+  alert_devices: 'Alert devices, preferences and pending alerts',
   users: 'People’s accounts, email addresses and password hashes',
   invites: 'Invite email addresses and invite-token hashes',
   reset_links: 'Password-reset token hashes',
@@ -158,8 +160,11 @@ const NOT_A_BACKUP = 'This file is not a backup of Claude Agent Runner. Choose a
 function projectFiles(folder) {
   const files = [];
   const skipped = [];
-  if (samePath(folder, PICTURE_DIR) || isInside(folder, PICTURE_DIR)) return { found: false, files, skipped, bytes: 0 };
-  const containsData = isInside(DATA_DIR, folder) || samePath(folder, DATA_DIR);
+  // The live database and its daily copies include private subscriptions.
+  // An older project can point directly at a relocated data folder.
+  if (samePath(folder, DATA_DIR) || samePath(folder, DB_BACKUP_DIR) || isInside(folder, DB_BACKUP_DIR) ||
+      samePath(folder, PICTURE_DIR) || isInside(folder, PICTURE_DIR)) return { found: false, files, skipped, bytes: 0 };
+  const containsData = isInside(DATA_DIR, folder);
   let bytes = 0;
   const walk = (dir, rel) => {
     let items;
@@ -171,7 +176,7 @@ function projectFiles(folder) {
     for (const item of items) {
       const relPath = rel ? `${rel}/${item.name}` : item.name;
       const full = path.join(dir, item.name);
-      if (containsData && (samePath(full, PICTURE_DIR) || samePath(full, DATA_DIR) || (/^(?:openrouter|openai|github-client-secret|google-client-secret|smtp-password)\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
+      if (containsData && samePath(full, DATA_DIR)) continue;
       let kind = item;
       if (item.isSymbolicLink()) {
         // On Windows a folder listing calls more things a link than are (files that OneDrive keeps in step, for
