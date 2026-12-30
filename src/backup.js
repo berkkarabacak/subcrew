@@ -16,7 +16,7 @@ import yauzl from 'yauzl';
 import { db, now } from './db.js';
 import { TMP_DIR, DATA_DIR, DB_BACKUP_DIR, PICTURE_DIR, PROJECTS_DIR, RESTORE_MARK, appVersion, isInside, samePath } from './paths.js';
 import { SERVER_MODE } from './serverMode.js';
-import { getSetting, setSetting, legacyClaudeChoice, saveClaudeChoice } from './settings.js';
+import { SYSTEM_TIMEZONE, getSetting, setSetting, legacyClaudeChoice, saveClaudeChoice } from './settings.js';
 import {
   listProjects, getProject, createProject, updateProject, setProjectFields, deleteProject, lastProjectNumber, monthCost,
   budgetPaused, setSidebarFolder, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_PROJECT_NUMBER, MAX_NAME_LENGTH,
@@ -127,7 +127,7 @@ const JSON_VALUES_LIMIT = 1_000_000;
 /** An upload that stops arriving for this long is ended. RUNNER_BACKUP_UPLOAD_IDLE_SECONDS changes it (for the tests). */
 const uploadIdleMs = () => (Number(process.env.RUNNER_BACKUP_UPLOAD_IDLE_SECONDS) || 120) * 1000;
 const DEFAULT_SCHEDULE = { type: 'daily', time: '09:00' };
-const DEFAULT_TIMEZONE = 'Europe/Istanbul';
+const DEFAULT_TIMEZONE = SYSTEM_TIMEZONE;
 
 export class BackupError extends Error {
   constructor(message, status = 400) {

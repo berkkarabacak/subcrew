@@ -1,0 +1,56 @@
+# How sessions work
+
+[Developer guide](developers.md) · [Agent adapters](adapters.md)
+
+## Chats and queues
+
+`src/runner.js` manages the run lifecycle. A chat message creates a run with trigger `chat` and text in `runs.user_message`. The value of `runs.conversation_id` is the ID of the first run in the conversation. See `src/conversations.js`.
+
+A fresh chat gets the memory snapshot through `buildChatPrompt`. Later messages use the shorter `chatTurnPrompt`. Chat uses `CHAT_SYSTEM_APPEND` in place of the unattended rules in `src/prompt.js`. Scheduled runs continue the conversation. If “Fresh session every N runs” is set, chat can keep the agent session for up to three times that interval.
+
+A session survives if the agent worked or replied. Kimi counts only tool calls, so a plain answer can take zero steps. After a failure that reached the agent, `fresh_pending = 2` starts the next session fresh.
+
+Messages sent during a run go into `chat_queue`. The `onTurnEnd` hook delivers one per turn. Subscription agents count steps per turn. New chats and anything still waiting start after the run. After Stop, failure or app shutdown, the owner can release held messages with `POST /api/projects/:id/queue[/:qid]/send`.
+
+## Stuck agents
+
+Every log entry, SDK message and Kimi update showing work calls `ctx.touch()`. After `stuck_minutes` without activity, `src/stuck.js` stops the run like Stop and records `limit_reached`. It also watches tool calls and results. A block of up to four identical steps repeated `loop_repeats` times stops the run.
+
+If the run still hasn't ended a minute after the agent was killed, the project is released. Tests shorten these waits with `RUNNER_STUCK_MS` and `RUNNER_HARD_STOP_MS`.
+
+## Handoffs
+
+`src/availability.js` blocks new work when all accounts rest after hitting usage limits, a monthly cap is reached or a credit hold applies. Holds in `agent_holds` start at six hours. A repeat within a day doubles the hold up to 24 hours.
+
+1. `plannedAgent` tries the project agent, the task level’s agent or backup, then `stand_in_order`. A handover prompt preserves the conversation. The original agent stays in `projects.home_agent`.
+2. With no available agent, a queued message has a `held_reason` beginning with `Waiting for ` (including the space).
+3. After 30 minutes away and ten minutes of availability, the original agent can return. `POST /api/agents/:agent/turn-on` allows immediate return. This happens at session start or through `swapHomeIfIdle`. After an idle switch the next session detects the previous agent and adds the handover.
+
+Every 60 seconds the watcher started by `startAvailabilityWatcher` records `agent_events`, emits `agents-changed`, clears expired holds and starts waiting messages in order on idle projects. It also checks for returns and rechecks OpenRouter and OpenAI API keys at most every 30 minutes. Override the interval with `RUNNER_AVAILABILITY_TICK_MS`. See `test/stand-in.test.js`.
+
+## Keep going
+
+`src/keepGoing.js` tracks `projects.keep_going`, `keep_going_note` and `keep_going_since`. It checks every 60 seconds (`RUNNER_KEEP_GOING_TICK_MS`) and immediately on `project-idle` or `agents-changed`. When `keepGoingBlock` is empty, it calls `startRun(id, 'continue')` with the attribution “Keep going”. The `onlyAgent` option restricts it to the agent that passed the checks.
+
+Checks run in this order.
+
+1. Is a session running or a message waiting?
+2. Since activation, has there been a Stop, too many consecutive failures, a stuck or looping session, a budget limit or three unchanged automatic sessions? These turn the option off. Undo and Stop (button or MCP) turn it off immediately.
+3. Is the plan finished, entirely blocked, still the starter plan or missing?
+4. Check availability, permission for paid agents, monthly cap, daily session count, spacing and concurrency.
+
+`dayStart` counts from midnight in the project’s time zone, even across toggles. The prompt begins with `KEEP_GOING_LINE`. After restart, `endAutomaticRun` in `src/runner.js` ends an interrupted automatic run without a message. The next sweep checks everything again. Interruptions due to usage, credit or restart don't count as lack of progress. See `test/keep-going.test.js` and the real server tests in `test/idle.test.js`.
+
+## Activity history
+
+`src/dailyStats.js` computes `daily_stats` hourly. Ten seconds after startup it also processes the last 35 days (`RUNNER_HISTORY_DELAY_MS` in tests).
+
+- Per project, agent and account it records sessions, tool, test, thinking and model time, steps, tokens, cost, queue waits and end reasons.
+- Per project it tracks busy and idle time. A project counts if it worked that day or in the previous seven days, or from the time Keep going was enabled.
+- For the app it records uptime.
+
+Each calculation rebuilds the day from `runs`, `run_steps` and `app_events`. Days before step logging use runs alone. Repeating a calculation gives the same rows. If sessions were still running, startup or the hourly check for the past week recalculates those days after they finish.
+
+Before deletion the app saves project days. It leaves complete days alone and adds only that project for missing days. Rows marked `deleted` use the negative project ID so restored IDs have separate history. Stored `busy_spans` preserve the day's combined busy time.
+
+Use `GET /api/activity` with step labels, `GET /api/v1/activity` without labels, or the MCP tool `activity`. Choose today or 7, 30 or 90 days. The report's `availability` uses `agentOutages`, current `availabilityFacts` and hours unavailable from `agent_events`. It tracks periods when all current accounts rested, credit holds and monthly caps. Events `available_again` and `turned_on` can end these periods early. See `test/daily-stats.test.js`.

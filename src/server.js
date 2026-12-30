@@ -24,7 +24,7 @@ import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIB
 import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
 import { hideAgentLinkKey, redact } from './redact.js';
-import { getSetting, setSetting, saveClaudeChoice, migrateSonnetDefault, pausedSince, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
+import { SYSTEM_TIMEZONE, getSetting, setSetting, saveClaudeChoice, migrateSonnetDefault, pausedSince, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
 import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from './taskLevels.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
@@ -726,7 +726,7 @@ app.post('/api/pick-folder', wrap(async (req) => {
 app.post('/api/schedule/preview', wrap((req) => {
   try {
     const { schedule, timezone } = req.body ?? {};
-    return { ok: true, cron: scheduleToCron(schedule), text: describeSchedule(schedule), next: previewSchedule(schedule, timezone || 'Europe/Istanbul', 3) };
+    return { ok: true, cron: scheduleToCron(schedule), text: describeSchedule(schedule), next: previewSchedule(schedule, timezone || SYSTEM_TIMEZONE, 3) };
   } catch (err) {
     return { ok: false, message: err.message };
   }
@@ -753,7 +753,7 @@ function checkSchedule(body) {
   if (!body.schedule) return;
   try {
     scheduleToCron(body.schedule);
-    previewSchedule(body.schedule, body.timezone || 'Europe/Istanbul', 1);
+    previewSchedule(body.schedule, body.timezone || SYSTEM_TIMEZONE, 1);
   } catch (err) {
     throw httpError(400, `Schedule: ${err.message}`);
   }
@@ -1442,7 +1442,7 @@ async function publishProject(project, cid) {
 
 app.post('/api/runs/:id/restore', wrap((req) => restoreRunFolder(req.params.id, req.body)));
 
-// ---------- Sharing the app with family and friends ----------
+// ---------- Sharing the app with other users ----------
 
 const shareTarget = async () => path.join(await desktopDir(), SHARE_FILE_NAME);
 

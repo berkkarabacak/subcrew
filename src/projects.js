@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { db, now, transaction } from './db.js';
-import { getSetting } from './settings.js';
+import { SYSTEM_TIMEZONE, getSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR, PROJECTS_DIR, isInside, samePath, canonicalPath } from './paths.js';
 import { EFFORTS } from '../public/js/agents.js';
 import { validEffortId, LEVELS } from '../public/js/taskLevels.js';
@@ -179,7 +179,7 @@ export function createProject(data, { id = null, restoring = false } = {}) {
       EFFORTS[agent] ? serialize('effort', data.effort || EFFORTS[agent].default, agent) : null,
       agent === 'openrouter' ? serialize('provider_sort', data.provider_sort || 'automatic') : 'automatic',
       JSON.stringify(data.schedule ?? { type: 'daily', time: '09:00' }),
-      data.timezone || 'Europe/Istanbul',
+      data.timezone || SYSTEM_TIMEZONE,
       data.enabled ? 1 : 0,
       !data.github_repo && data.restore_mode === 'git' ? 'git' : 'zip',
       data.fresh_every ?? 10,
