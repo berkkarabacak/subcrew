@@ -1,8 +1,10 @@
 # Subcrew
 
+[![MIT licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+
 Stop copy-pasting project context between AI subscriptions. Subcrew lets you hand coding tasks to ChatGPT, Kimi or Gemini (via Antigravity) from Claude Code, claude.ai or Claude Desktop.
 
-**Each Subcrew project has one shared memory.** Claude and the project’s agents can read and update its brief, plan, progress, decisions and notes. Providers’ own chat memories stay separate.
+**Each Subcrew project has one shared memory.** Claude and agents can read and update its brief, plan, progress, decisions and notes. Providers’ chat memories stay separate.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.webp">
@@ -99,3 +101,5 @@ Keep keys, backups and agent links private.
 [Using Subcrew](docs/using-it.md) · [Backups and moving](docs/backup-and-moving.md) · [Server setup](docs/server.md) · [Developers](docs/developers.md)
 
 [Troubleshoot](docs/troubleshooting.md) or [report a problem](https://github.com/berkkarabacak/subcrew/issues/new) with steps to reproduce. Omit private details.
+
+Released under the [MIT licence](LICENSE).

@@ -3,6 +3,7 @@
   "version": "1.5.1",
   "description": "Runs a Claude coding agent on a schedule inside a project folder, with memory and a browser UI.",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "main": "src/server.js",
   "engines": {
