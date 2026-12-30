@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * The full, canonical form of a path: long folder names instead of Windows 8.3 short names (C:\Users\ODINLO~1)
+ * The full, canonical form of a path: long folder names instead of Windows 8.3 short names (C:\Users\EXAMPL~1)
  * and links resolved. Parts that do not exist yet are kept as given.
  */
 export function canonicalPath(p) {

@@ -70,7 +70,7 @@ const LIST_LIMIT = 500;
 // a test keeps the whole text under that.
 export const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: the subscriptions ChatGPT (agent "codex"), Kimi ("kimi") and Antigravity ("antigravity", a Google AI plan), and the paid OpenAI API ("openai"), Claude ("claude") and OpenRouter ("openrouter"). Their work uses the app's accounts. A project is a folder one agent works in, plus a memory (brief, plan, progress notes) kept between its sessions.
 
-- The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule or keep going on.
+- Several people may share this app. Please only work on projects the user named or that you created, and ask the user before undo or turning a schedule or keep going on.
 - Start with list_projects. Use create_project for new work, with the goal in its brief. To choose an agent, give create_project a level (easy, medium or hard) instead of an agent: the owner's Settings → Task levels pick the agent and a backup. status shows each agent's default_model and model_count (models: true lists the IDs).
 - Before you choose an agent, read status: each agent's credits and each level's suggested_order. Prefer subscriptions; agent "suggested" takes the top subscription (a paid agent only with allow_paid). Details in CLAUDE_CODE.md.
 - Never switch a project to another agent yourself in the middle of a conversation: start a new project, or new_chat in a project made for that agent.
@@ -87,7 +87,7 @@ export const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that
 - agent_links can create (name), list or delete (id) full owner keys. Only make one when the owner asks. Share the one-time link privately with the owner and never put it in a project.
 - activity shows how the agents spent their time, day by day for up to 90 days: sessions, tools, tests, thinking, waits and time out of usage. Its shares overlap.
 
-The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
+The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/subcrew`;
 
 const asText = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const clampWait = (s) => Math.max(0, Math.min(MAX_WAIT, Number.isFinite(Number(s)) ? Number(s) : DEFAULT_WAIT));

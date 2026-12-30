@@ -179,9 +179,9 @@ test('on the invite page, “Accept with email and a password” opens the name 
 
 test('S7 escapes invite details, explains the role and accepts with only name and password', async () => {
   const expires = new Date(Date.now() + 7 * 86_400_000).toISOString();
-  const invite = { email: 'alex+test@example.com', role: 'member', inviter: 'Berk <Owner>', expires_at: expires };
+  const invite = { email: 'alex+test@example.com', role: 'member', inviter: 'Alex <Owner>', expires_at: expires };
   const summary = inviteHtml({ invite });
-  assert.match(summary, /Berk &lt;Owner&gt; invited you to Subcrew/);
+  assert.match(summary, /Alex &lt;Owner&gt; invited you to Subcrew/);
   assert.match(summary, /This invite is for alex\+test@example\.com and works for 7 days\./);
   assert.match(summary, /Member/);
   assert.match(summary, /start agents, chat with them and change projects/);
@@ -321,5 +321,5 @@ test('page parsing never puts a token in markup', () => {
   assert.deepEqual(pageRoute('/reset/abc%2Fdef'), { page: 'reset', token: 'abc/def' });
   assert.deepEqual(pageRoute('/signup'), { page: 'signup', token: '' });
   assert.deepEqual(pageRoute('/login'), { page: 'login', token: '' });
-  assert.equal(inviteHtml({ invite: { inviter: 'Berk', email: 'a@example.com', role: 'member' } }).includes('abc.def_123'), false);
+  assert.equal(inviteHtml({ invite: { inviter: 'Alex', email: 'a@example.com', role: 'member' } }).includes('abc.def_123'), false);
 });

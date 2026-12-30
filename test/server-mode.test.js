@@ -251,7 +251,7 @@ test('only a signed-in web browser can save a valid web address', async () => {
   for (const value of [undefined, null, 123, ['https://app.example.test'], 'app.example.test', 'https://', 'https://.',
     'https://app.example.test/path', 'https://app.example.test/?', 'https://app.example.test#', 'https://app.example.test:65536',
     'https://user@app.example.test', 'https://app.example.test\\path', 'https://app.example.test;command',
-    'http://public.example.test', 'http://2.28.215.62:8443', 'http://172.32.0.1', 'http://[2001:db8::1]', 'http://127.1']) {
+    'http://public.example.test', 'http://203.0.113.42:8443', 'http://172.32.0.1', 'http://[2001:db8::1]', 'http://127.1']) {
     assert.equal((await save(value)).status, 400, JSON.stringify(value));
   }
   for (const [input, expected] of [['  HTTPS://APP.EXAMPLE.TEST:8443/  ', address],

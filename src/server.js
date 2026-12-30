@@ -1442,7 +1442,7 @@ async function publishProject(project, cid) {
 
 app.post('/api/runs/:id/restore', wrap((req) => restoreRunFolder(req.params.id, req.body)));
 
-// ---------- Sharing the app with family and friends ----------
+// ---------- Sharing the app with other users ----------
 
 const shareTarget = async () => path.join(await desktopDir(), SHARE_FILE_NAME);
 

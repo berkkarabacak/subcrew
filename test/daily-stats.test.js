@@ -208,11 +208,11 @@ test('step labels lose the passwords of any address and of password options, wha
 
 test('step labels keep file paths, commit ids and names made of words, even long ones with digits', () => {
   for (const label of [
-    'Read /opt/agent-runner/projects/Buyra2/src/components/HeaderV5.tsx',
-    'Edit /srv/data/projects/BuyraWeb2/public/js/shopPage.js',
-    'Read C:/Users/OdinLocal/Desktop/BerkCode-wt-activity/src/dailyStats.js',
+    'Read /opt/agent-runner/projects/SampleStore2/src/components/HeaderV5.tsx',
+    'Edit /srv/data/projects/SampleStoreWeb2/public/js/shopPage.js',
+    'Read C:/Users/ExampleUser/Desktop/subcrew-wt-activity/src/dailyStats.js',
     'Read src/components/booking/BookingFlowStep2Component/index.tsx',
-    '$ ls /home/user/projects/Buyra2/node_modules/.cache/abcdEFGH1234ijklMNOP5678qrst',
+    '$ ls /home/user/projects/SampleStore2/node_modules/.cache/abcdEFGH1234ijklMNOP5678qrst',
     '$ git checkout 5bce57a1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7',
     '$ git log 5bce57a1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7..HEAD',
     '$ node --test test/test_user_registration_flow_step2.test.js',

@@ -216,7 +216,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.match(client.getInstructions() ?? '', /Their work uses the app's accounts/);
   assert.doesNotMatch(client.getInstructions() ?? '', /Gemini CLI|agent "gemini"/);
   assert.match(client.getInstructions() ?? '', /give create_project a level \(easy, medium or hard\)/);
-  assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with family and friends');
+  assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with other users');
   assert.match(client.getInstructions() ?? '', /CLAUDE_CODE\.md/, 'it points to the full guide');
   assert.match(client.getInstructions() ?? '', /Before you choose an agent, read status: each agent's credits/, 'feat/agent-credits');
   assert.match(client.getInstructions() ?? '', /Never switch a project to another agent yourself in the middle of a conversation/);
@@ -954,7 +954,7 @@ test('the web version: an access token opens /api/mcp but no browser API routes'
   assert.match(wrong.message.error.message, /This access token is not valid/);
 
   const cookie = await signIn('198.51.100.21');
-  const made = await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: "Berk's laptop" } });
+  const made = await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: "Alex's laptop" } });
   assert.equal(made.status, 200);
   assert.match(made.json.token, /^arc_[\w-]{40,}$/);
   const auth = { Authorization: `Bearer ${made.json.token}` };
@@ -966,7 +966,7 @@ test('the web version: an access token opens /api/mcp but no browser API routes'
   assert.equal((await call(web, 'GET', '/api/access-tokens', { headers: auth })).status, 401, 'nor more tokens');
   const list = await call(web, 'GET', '/api/access-tokens', { cookie });
   assert.equal(list.json.length, 1);
-  assert.equal(list.json[0].name, "Berk's laptop");
+  assert.equal(list.json[0].name, "Alex's laptop");
   assert.ok(list.json[0].last_used, 'when it was last used');
   assert.equal(list.json[0].sessions, 0, 'and how many agent sessions it started');
   assert.ok(!list.text.includes(made.json.token), 'the list never shows a token again');

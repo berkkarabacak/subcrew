@@ -25,7 +25,7 @@ const RUNNERS = [
   String.raw`(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?:[:-][\w:.-]+)?`,
   String.raw`node\s+(?:-\S+\s+)*--test`,
   String.raw`pytest|py\.test|jest|vitest|playwright\s+test|go\s+test|cargo\s+(?:\+\S+\s+)?test`,
-  // Buyra's browser checks: run-browsers, and node …/browser-<name>.cjs.
+  // Project browser checks: run-browsers, and node …/browser-<name>.cjs.
   String.raw`(?:node|bash|sh|pwsh|powershell)\s+(?:-\S+\s+)*\S*\b(?:run-browsers(?:\.\w+)?|browser-[\w.-]+\.cjs)`,
   String.raw`(?:npm|pnpm|yarn)\s+(?:run\s+)?run-browsers`,
   String.raw`(?:\.{0,2}[\\/])?(?:[\w.-]+[\\/])*run-browsers(?:\.\w+)?`,

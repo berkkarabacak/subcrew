@@ -63,10 +63,10 @@ function addRun(project, startedAt, options = {}) {
 }
 
 const oldToken = addRun(alpha, new Date(AT.getTime() - 5000).toISOString(), {
-  duration: 60_000, cost: 1.25, model: 'claude-a', kind: 'mcp', name: "Berk's laptop", id: '7', message: 'First question', title: 'Alpha planning',
+  duration: 60_000, cost: 1.25, model: 'claude-a', kind: 'mcp', name: "Alex's laptop", id: '7', message: 'First question', title: 'Alpha planning',
 });
 const newToken = addRun(alpha, new Date(AT.getTime() - 4000).toISOString(), {
-  duration: 120_000, cost: 2.75, model: 'claude-a', kind: 'mcp', name: "Berk's renamed laptop", id: '7', conversation: oldToken,
+  duration: 120_000, cost: 2.75, model: 'claude-a', kind: 'mcp', name: "Alex's renamed laptop", id: '7', conversation: oldToken,
 });
 const computer = addRun(alpha, new Date(AT.getTime() - 3000).toISOString(), {
   duration: 60_000, cost: 0.25, model: 'claude-b', kind: 'computer', name: 'This computer', message: 'A computer session',
@@ -79,10 +79,10 @@ addRun(alpha, earlier(10), {
 });
 const legacy = addRun(beta, earlier(0, 2), { duration: 300_000, model: 'kimi-k2', message: 'Old chat' });
 addRun(alpha, new Date(AT.getTime() - 1000).toISOString(), {
-  status: 'skipped', model: 'claude-a', kind: 'mcp', name: "Berk's renamed laptop", id: '7',
+  status: 'skipped', model: 'claude-a', kind: 'mcp', name: "Alex's renamed laptop", id: '7',
 });
 
-db.prepare("INSERT INTO access_tokens(id, name, token_hash, created_at, last_used) VALUES (7, 'Berk renamed again', 'test-only-hash', ?, ?)").run(AT.toISOString(), AT.toISOString());
+db.prepare("INSERT INTO access_tokens(id, name, token_hash, created_at, last_used) VALUES (7, 'Alex renamed again', 'test-only-hash', ?, ?)").run(AT.toISOString(), AT.toISOString());
 
 let child = null;
 let port = null;
@@ -141,7 +141,7 @@ test('Today groups by stable sender id, and agent/model and project sums include
   assert.equal(token.sessions, 2, 'the skipped attempt is not a session');
   assert.equal(token.total_ms, 180_000);
   assert.equal(token.cost_usd, 4);
-  assert.equal(token.started_by, "Berk's renamed laptop", 'a renamed token still forms one group, with the newest saved name');
+  assert.equal(token.started_by, "Alex's renamed laptop", 'a renamed token still forms one group, with the newest saved name');
   assert.equal(report.by_person.some((row) => row.started_by_kind === 'web'), false, 'the web row belongs to yesterday');
   assert.equal(report.by_person.some((row) => row.started_by_kind === 'schedule'), false);
 
