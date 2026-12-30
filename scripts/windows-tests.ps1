@@ -527,7 +527,7 @@ function Install-Task {
   $powerShell = Join-Path $PSHOME 'powershell.exe'
   $action = New-ScheduledTaskAction -Execute $powerShell -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $installedScript + '" run')
   $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 15)
-  $settings = New-ScheduledTaskSettingsSet -Hidden -MultipleInstances IgnoreNew -DisallowStartIfOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes ($OverallMinutes + 15))
+  $settings = New-ScheduledTaskSettingsSet -Hidden -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes ($OverallMinutes + 15))
   $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Tests Subcrew main and eligible pull requests on Windows.' -Force | Out-Null
   Write-Host 'Installed: Windows tests look every 15 minutes, hidden, one at a time, and never start on battery.'
