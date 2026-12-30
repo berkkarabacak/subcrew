@@ -15,6 +15,11 @@ You need at least one of these accounts. See [first-time setup](using-it.md#firs
 
 ## Choosing an agent
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/choose-dark.webp">
+  <img width="480" src="images/choose.webp" alt="Six agents with ChatGPT selected and Kimi ready">
+</picture>
+
 **Settings** and **New project** show agents you’ve signed in to, saved a key for or used in the past 30 days first. Open **More agents** for the rest. Before you set up your first agent, you see them all.
 
 You choose the agent when you create a project. You can also ask the voice assistant to change it later, after confirming its proposal.
