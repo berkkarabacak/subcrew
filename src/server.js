@@ -8,6 +8,8 @@ import express from 'express';
 import yazl from 'yazl';
 import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from './serverMode.js';
 import { agentLinkRequest, imagePath, imageVersion, mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
+import { mountAlerts } from './alertRoutes.js';
+import { startAlerts } from './alertWatcher.js';
 import { mountMemberLimits } from './memberLimits.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountSignInPages } from './signinPages.js';
@@ -138,6 +140,7 @@ app.use((req, res, next) => {
   parse(req, res, next);
 });
 app.use((err, req, res, next) => {
+  if (/^\/api\/alerts(?:\/|$)/i.test(req.path)) return res.status(400).json({ error: 'Invalid alert request.' });
   if (req.viaAgentLink || err.body?.includes?.('arc_link_')) return res.status(err.status === 413 ? 413 : 400).json({ error: 'Invalid request.' });
   if (!/^\/api\/agents\/[^/]+\/accounts\/[^/]+\/login\/code\/?$/i.test(req.path)) return next(err);
   // The JSON parser's default error can include the submitted authorization code.
@@ -179,6 +182,8 @@ const wrap = (fn) => async (req, res) => {
     if (!res.headersSent) res.status(status).json({ error: message });
   }
 };
+
+mountAlerts(app, wrap);
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -522,7 +527,7 @@ async function updateSettingsFromBody(input) {
       continue;
     }
     // Sign-in and email settings are changed only through their own checked routes (src/signinSettings.js).
-    if (SIGN_IN_SETTINGS.includes(key)) continue;
+    if (key === 'vapid_key' || SIGN_IN_SETTINGS.includes(key)) continue;
     if (key in DEFAULTS && !['github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'signup_mode', 'web_address'].includes(key)) setSetting(key, value);
   }
   if (Object.keys(body).some(key => key.startsWith('picture_'))) pictureSettingsChanged();
@@ -1754,6 +1759,7 @@ try {
   console.warn('Could not migrate the Claude model setting:', error.message);
 }
 recordAppStart(getSetting('heartbeat'));
+startAlerts();
 recoverInterruptedRuns();
 startPictures();
 setInterval(drainQueues, 5_000).unref();

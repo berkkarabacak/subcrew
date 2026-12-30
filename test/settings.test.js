@@ -25,7 +25,7 @@ test('every settings menu item renders a titled page in the shared order', () =>
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
     'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'claude-code', 'picture-jobs',
-    'people', 'account', 'sign-in', 'web-address', 'share', 'backup', 'move', 'help',
+    'people', 'account', 'alerts', 'sign-in', 'web-address', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
   for (const page of pages) {

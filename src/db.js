@@ -282,6 +282,40 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_agent TEXT
 );
 
+-- Personal settings stay on this installation. User 0 is the desktop. On the web
+-- deleting a session (including a password reset) revokes its device too.
+CREATE TABLE IF NOT EXISTS alert_preferences (
+  user_id INTEGER PRIMARY KEY,
+  options TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TRIGGER IF NOT EXISTS remove_alerts AFTER DELETE ON users BEGIN
+  DELETE FROM alert_preferences WHERE user_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS reset_alert_email AFTER UPDATE OF email ON users WHEN NEW.email IS NOT OLD.email BEGIN
+  UPDATE alert_preferences SET options = json_remove(options, '$.email') WHERE user_id = OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS alert_devices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES alert_preferences ON DELETE CASCADE,
+  session TEXT REFERENCES sessions(token_hash) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  endpoint TEXT NOT NULL UNIQUE,
+  keys TEXT NOT NULL,
+  added TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alert_queue (
+  user_id INTEGER NOT NULL REFERENCES alert_preferences ON DELETE CASCADE,
+  event TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  run_id INTEGER REFERENCES runs ON DELETE CASCADE,
+  agent TEXT,
+  created INTEGER NOT NULL,
+  sent INTEGER DEFAULT 0,
+  PRIMARY KEY (user_id, event)
+);
+CREATE INDEX IF NOT EXISTS alerts_due ON alert_queue(sent, created);
+CREATE TABLE IF NOT EXISTS alert_outages (agent TEXT PRIMARY KEY, reason TEXT NOT NULL);
+
 -- Access tokens with which Claude Code reaches the web version's MCP server at /api/mcp (src/auth.js). Only a hash of
 -- each token is stored. created_by: who made it (the note at its addColumnIfMissing below says more).
 CREATE TABLE IF NOT EXISTS access_tokens (

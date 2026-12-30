@@ -109,6 +109,18 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 
 **Active work resumes after an app restart or deploy.** The agent checks the files and continues in the same chat, with fresh step and time limits. Each request can resume automatically twice. Waiting messages follow in order, and MCP clients can keep using the same ticket. The app allows up to 20 seconds for agents to stop at shutdown. Set `RUNNER_SHUTDOWN_GRACE_MS` to change this.
 
+## Alerts
+
+Open **Settings → Alerts**. Nothing is sent until you turn on a device or email.
+
+1. On each phone or computer, select **Turn on for this device** and allow notifications. On iPhone, use **Share → Add to Home Screen** in Safari and open Subcrew from that icon first. Use the HTTPS web address or the desktop app on its own computer.
+2. On the web, you can also turn on **Email alerts**. Add your address under **Your account**. An Owner must have email working and turned on under **Sign-in and email**.
+3. Choose **Send a test alert**. You can remove a device from any signed-in browser. Signing out of a browser also removes that browser’s alerts.
+
+By default, you hear when work requested in an app chat finishes, a session fails, gets stuck or hits a limit, or an agent needs sign-in or runs out of usage. Owners also hear about failed server releases and agent program updates. **Other work finished** adds schedules, Keep going, manual runs and requests from connected apps. Members get alerts only for sessions they start. Guests get none.
+
+Subcrew groups nearby updates for the same chat. Press the notification or follow the email link to open that chat. Its project name may appear on your lock screen. Message text, logs and folder paths stay out of alerts. The app must be running to send alerts, even when your browser is closed.
+
 ## Voice assistant
 
 The **microphone at the top right is on every page**, on the web and desktop versions. Tap it and speak naturally in English or Turkish. For example: **“Set the hard task default model to Gemini.”** The assistant answers aloud and shows live captions in its small panel. Tap the microphone again, or say **“stop”** or **“that’s all”**, to end the conversation. You can also type into the panel when speaking is not convenient.

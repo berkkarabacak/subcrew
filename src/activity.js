@@ -368,7 +368,11 @@ export function acpThinking(steps) {
 
 const STOP_REASONS = { stopped: 'stopped', timeout: 'time_limit', stuck: 'stuck', looping: 'loop', shutdown: 'interrupted' };
 // The runner's own messages for a missing key or sign-in (runner.js executeRun).
-const AUTH_PROBLEMS = [/^No Claude API key is set\b/, /^No OpenRouter key is saved\b/, /^No .+ account is signed in\b/];
+const AUTH_PROBLEMS = [
+  /^No Claude API key is set\b/, /^No (?:OpenRouter|OpenAI API) key is saved\b/, /^No .+ account is signed in\b/,
+  /^(?:Kimi Code CLI|Codex CLI|Antigravity) is (?:installed but )?not signed in\b/,
+  /^(?:OpenAI|OpenRouter) rejected the API key\b/,
+];
 
 /** end_reason for a stop request (null: none). */
 export const stopEndReason = (stopReason) => STOP_REASONS[stopReason] ?? null;

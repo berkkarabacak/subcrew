@@ -35,6 +35,9 @@ test('a server releases what passed its tests, once, and keeps its own agent upd
 echo "$1" >>"$DIR/docker-calls"
 case "$*" in
   info*) echo / ;;
+  'exec agent-runner node src/cli.js alert-failure '*)
+    echo "$6" >>"$DIR/reports"
+    [ ! -e "$DIR/offline" ] || exit 1 ;;
   *'npm test'*) tar t >"$DIR/files" && grep -qx Dockerfile "$DIR/files" && exit "$TESTS" ;;
   *agent-updates.mjs*) [ -z "$KIMI" ] || {
     printf 'kimi-%s\\nAgent programs: Kimi → %s\\n' "$KIMI" "$KIMI" >"$STATE/updates/update"
@@ -74,19 +77,34 @@ git -C "$APP_DIR" checkout -q -B main "\${!#}"
   assert.deepEqual(deploys(), [good]);
   assert.ok(!fs.existsSync(at('state', 'work')));
 
+  const pending = () => fs.readdirSync(at('state')).filter(name => name.startsWith('alert-'));
+  const reported = kind => fs.existsSync(at('reports')) && fs.readFileSync(at('reports'), 'utf8').split('\n').includes(kind);
+  const waitFor = condition => {
+    const until = Date.now() + 5000;
+    while (!condition() && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    assert.ok(condition());
+  };
+  fs.writeFileSync(at('offline'), '');
   const bad = commit('a.txt', 'bad');
   r = run('timer', { tests: 1 });
   assert.notEqual(r.status, 0);
   assert.match(r.stdout.trim().split('\n').at(-1), /^FAILED: .* not all tests passed/);
   assert.deepEqual(deploys(), [good]);
+  waitFor(() => reported('release'));
+  assert.equal(pending().length, 1, 'app down: keep the report');
+  fs.unlinkSync(at('offline'));
   assert.match(run('status').stdout, new RegExp(`${bad.slice(0, 7)} FAILED and is not released`));
   assert.ok(!run('timer').tested, 'a failed commit is not tried again by itself');
+  waitFor(() => pending().length === 0);
   assert.equal(run(bad).status, 0, 'but it is by hand');
   assert.equal(live(), bad);
   assert.doesNotMatch(run('status').stdout, /FAILED and/);
   assert.ok(!run().tested);
   assert.equal(run('0'.repeat(40)).status, 1);
 
+  assert.equal(run('timer', { kimi: '1.0.0-test', tests: 1 }).status, 1);
+  waitFor(() => reported('update') && !pending().length);
+  fs.rmSync(at('state', 'failed', 'kimi-1.0.0-test.log'));
   const versionAt = commit => git('app', 'show', `${commit}:Dockerfile`).match(/KIMI_VERSION=(.*)/)[1];
   assert.equal(run('timer', { kimi: '1.0.1' }).status, 0);
   assert.equal(deploys().at(-1), `local ${live()}`);

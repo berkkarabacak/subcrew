@@ -94,6 +94,11 @@ async function main() {
     else resumeNewWork();
     return 0;
   }
+  if (command === 'alert-failure') {
+    const { queueRelease } = await import('./alerts.js');
+    queueRelease(process.argv[3], process.argv[4]);
+    return 0;
+  }
   if (command === 'agent-check') {
     db.exec('PRAGMA query_only = ON');
     const { checkAgents } = await import('./agentCheck.js');
@@ -107,7 +112,7 @@ async function main() {
     console.log(count + (liveProcess(RESTORE_MARK) ? 1 : 0));
     return 0;
   }
-  console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | busy | pause-new-work | resume-new-work | agent-check [--changed] [agent ...]');
+  console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | busy | pause-new-work | resume-new-work | alert-failure release|update <id> | agent-check [--changed] [agent ...]');
   return command ? 1 : 0;
 }
 
