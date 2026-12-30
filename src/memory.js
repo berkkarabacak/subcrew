@@ -3,6 +3,7 @@ import path from 'node:path';
 import { db, now, transaction } from './db.js';
 import { redact } from './redact.js';
 import { STANDARD_ENTRIES, STANDARD_DIRS } from './templates.js';
+import { MAP_PATH, repositoryOf, repositoryMap, saveMap, mapHistory, mapVersion } from './repositoryMap.js';
 
 export const ROOT = '/memories';
 const VIEW_CHAR_LIMIT = 16000;
@@ -53,15 +54,22 @@ const q = {
 const likePrefix = (p) => p.replace(/[\\%_]/g, (c) => '\\' + c) + '/%';
 
 export function getEntry(projectId, p) {
+  if (p === MAP_PATH && repositoryOf(projectId)) return repositoryMap(projectId);
   return q.get.get(projectId, p) ?? null;
 }
 
-export function listEntries(projectId) {
-  return q.list.all(projectId);
+export function listEntries(projectId, { shared = true } = {}) {
+  const entries = q.list.all(projectId);
+  const map = shared && repositoryMap(projectId);
+  if (map) entries.push(map);
+  return entries;
 }
 
 function entriesUnder(projectId, dir) {
-  return q.under.all(projectId, likePrefix(dir));
+  const entries = q.under.all(projectId, likePrefix(dir));
+  const map = MAP_PATH.startsWith(dir + '/') && repositoryMap(projectId);
+  if (map) entries.push(map);
+  return entries;
 }
 
 function isDirectory(projectId, p) {
@@ -82,7 +90,12 @@ function sizeLabel(bytes) {
 export function memoryStore(projectId, { changedBy = 'owner', onWrite = () => {} } = {}) {
   const pid = Number(projectId);
 
-  function writeContent(p, content, action) {
+  function writeContent(p, content, action, commit) {
+    if (p === MAP_PATH && repositoryOf(pid)) {
+      saveMap(pid, content ?? '', action, changedBy, { commit });
+      onWrite(p);
+      return;
+    }
     content = redact(content ?? '');
     if (content.length > MAX_ENTRY_CHARS) {
       throw new MemoryError(`Error: Content for ${p} is too large (${content.length} characters, limit ${MAX_ENTRY_CHARS}). Split it into smaller entries.`);
@@ -212,6 +225,12 @@ export function memoryStore(projectId, { changedBy = 'owner', onWrite = () => {}
     if (p === ROOT) throw new MemoryError('Error: The memory root directory /memories cannot be deleted.');
     const entry = getEntry(pid, p);
     const targets = entry ? [entry] : entriesUnder(pid, p);
+    if (targets.some((t) => t.id < 0)) {
+      if (p !== MAP_PATH) throw new MemoryError(`Delete ${MAP_PATH} directly to remove the shared note.`);
+      saveMap(pid, null, 'delete', changedBy);
+      onWrite(p);
+      return `Successfully deleted ${p}`;
+    }
     if (targets.length === 0) {
       if (STANDARD_DIRS.includes(p)) return `Successfully deleted ${p}`;
       throw new MemoryError(`Error: The path ${p} does not exist`);
@@ -230,6 +249,9 @@ export function memoryStore(projectId, { changedBy = 'owner', onWrite = () => {}
   function rename(rawOld, rawNew) {
     const oldPath = normalizePath(rawOld);
     const newPath = normalizePath(rawNew);
+    if (repositoryOf(pid) && [oldPath, newPath].some((p) => p === MAP_PATH || MAP_PATH.startsWith(p + '/'))) {
+      throw new MemoryError(`The shared note has a fixed path: ${MAP_PATH}.`);
+    }
     if (oldPath === ROOT) throw new MemoryError('Error: The memory root directory /memories cannot be renamed.');
     if (newPath === ROOT || newPath.startsWith(oldPath + '/')) throw new MemoryError(`Error: Cannot rename ${oldPath} to ${newPath}`);
     if (getEntry(pid, newPath) || isDirectory(pid, newPath)) throw new MemoryError(`Error: The destination ${newPath} already exists`);
@@ -296,13 +318,13 @@ export function memoryStore(projectId, { changedBy = 'owner', onWrite = () => {}
   }
 
   function restoreVersion(historyId) {
-    const h = q.historyById.get(historyId, pid);
+    const h = historyVersion(pid, historyId);
     if (!h) throw new MemoryError('Version not found.');
     if (h.previous_content == null) {
       remove(h.path);
       return h.path;
     }
-    writeContent(h.path, h.previous_content, `restore #${historyId}`);
+    writeContent(h.path, h.previous_content, `restore #${historyId}`, h.checked_commit);
     return h.path;
   }
 
@@ -316,8 +338,9 @@ export function searchMemory(projectId, query, limit = 20) {
     .filter(Boolean);
   if (terms.length === 0) return [];
   const match = terms.map((t) => `"${t}"*`).join(' ');
+  let results;
   try {
-    return db
+    results = db
       .prepare(
         `SELECT e.path, snippet(memory_fts, 1, '«', '»', '…', 16) AS snippet, e.updated_at
          FROM memory_fts JOIN memory_entries e ON e.id = memory_fts.rowid
@@ -327,17 +350,26 @@ export function searchMemory(projectId, query, limit = 20) {
       .all(match, Number(projectId), limit);
   } catch {
     const like = `%${terms.join(' ')}%`;
-    return db
+    results = db
       .prepare('SELECT path, substr(content, 1, 200) AS snippet, updated_at FROM memory_entries WHERE project_id = ? AND content LIKE ? LIMIT ?')
       .all(Number(projectId), like, limit);
   }
+  const map = repositoryMap(projectId);
+  if (map && terms.every((t) => (MAP_PATH + ' ' + map.content).toLowerCase().includes(t.toLowerCase()))) {
+    const start = Math.max(0, map.content.toLowerCase().indexOf(terms[0].toLowerCase()) - 60);
+    results.unshift({ path: MAP_PATH, snippet: map.content.slice(start, start + 200), updated_at: map.updated_at });
+  }
+  return results.slice(0, limit);
 }
 
 export function entryHistory(projectId, p) {
-  return q.historyFor.all(Number(projectId), normalizePath(p));
+  const target = normalizePath(p);
+  if (target === MAP_PATH && repositoryOf(projectId)) return mapHistory(projectId);
+  return q.historyFor.all(Number(projectId), target);
 }
 
 export function historyVersion(projectId, historyId) {
+  if (Number(historyId) < 0) return mapVersion(projectId, Number(historyId));
   return q.historyById.get(Number(historyId), Number(projectId)) ?? null;
 }
 
@@ -349,7 +381,7 @@ export function ensureStandardEntries(projectId, changedBy = 'app') {
 }
 
 export function exportMemory(projectId, folder) {
-  const entries = listEntries(projectId);
+  const entries = listEntries(projectId, { shared: false });
   for (const e of entries) {
     const target = path.join(folder, ...e.path.slice(ROOT.length + 1).split('/'));
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -368,6 +400,7 @@ export function importMemory(projectId, folder) {
       const relPath = rel ? `${rel}/${item.name}` : item.name;
       if (item.isDirectory()) walk(full, relPath);
       else if (/\.(md|txt|markdown|json|ya?ml)$/i.test(item.name)) {
+        if (`${ROOT}/${relPath}` === MAP_PATH && repositoryOf(projectId)) continue;
         store.save(`${ROOT}/${relPath}`, fs.readFileSync(full, 'utf8'));
         count++;
       }

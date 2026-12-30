@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { db } from './db.js';
+import { db, transaction } from './db.js';
 import { getSetting } from './settings.js';
 import { redact } from './redact.js';
 import { conversationTitle, saveConversationFields } from './conversations.js';
@@ -92,7 +92,7 @@ export function forgetGitHubAccount() {
 }
 
 /** All app git commands ignore inherited Git variables. Only GitHub transport gets the token. */
-function git(folder, args, { token, url, input, codes = [] } = {}) {
+function git(folder, args, { token, url, input, codes = [], timeout = 120_000 } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   // /dev/null works for git on Linux and in Git for Windows; os.devNull on Windows makes git fail to start.
   const nullFile = '/dev/null';
@@ -114,7 +114,7 @@ function git(folder, args, { token, url, input, codes = [] } = {}) {
   }
   return new Promise((resolve, reject) => {
     const child = execFile('git', [...config, ...args], {
-      cwd: folder, env, windowsHide: true, timeout: 120_000, maxBuffer: 32 * 1024 * 1024,
+      cwd: folder, env, windowsHide: true, timeout, maxBuffer: 32 * 1024 * 1024,
     }, (err, stdout, stderr) => {
       if (!err || codes.includes(err.code)) return resolve({ stdout, code: err?.code ?? 0 });
       if (err.code === 'ENOENT') return reject(new GitHubError('Git is not installed or the project folder is missing. Install Git and check the folder in Setup.'));
@@ -127,12 +127,31 @@ function git(folder, args, { token, url, input, codes = [] } = {}) {
   });
 }
 
-function parseRepo(value) {
+export function parseRepo(value) {
   const repo = String(value).trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/$/, '').replace(/\.git$/i, '');
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/.test(repo) || /\/\.{1,2}$/.test(repo)) {
     throw new GitHubError('Enter a GitHub repository as owner/name or a github.com URL.');
   }
   return repo;
+}
+
+/** Compare committed trees only. A map from another branch may refer to a commit missing here. */
+export async function changedSinceMap(folder, commit) {
+  if (!commit) return '';
+  try {
+    const { stdout } = await git(folder, ['--git-dir=.git', '-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames',
+      '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', commit, 'HEAD', '--'], { timeout: 2000 });
+    const files = stdout.trimEnd().split('\n').filter(Boolean);
+    const shown = [];
+    for (const file of files) {
+      if (shown.length === 24 || shown.join('\n').length + file.length > 1200) break;
+      shown.push(file);
+    }
+    if (shown.length < files.length) shown.push(`… (${files.length - shown.length} more)`);
+    return shown.join('\n') || '(none)';
+  } catch {
+    return '(comparison unavailable in this clone)';
+  }
 }
 
 async function folderIsEmpty(folder) {
@@ -239,7 +258,10 @@ async function followRename(project, token) {
     if (!response.ok) return;
     const repo = parseRepo((await response.json()).full_name);
     if (repo.split('/')[0].toLowerCase() !== old.split('/')[0].toLowerCase()) return;
-    db.prepare('UPDATE projects SET github_repo = ? WHERE github_repo = ?').run(repo, old);
+    transaction(() => {
+      db.prepare('UPDATE projects SET github_repo = ? WHERE github_repo = ? COLLATE NOCASE').run(repo, old);
+      db.prepare('UPDATE repository_maps SET repo = ? WHERE repo = ? AND NOT EXISTS (SELECT 1 FROM repository_maps WHERE repo = ?)').run(repo, old, repo);
+    });
     project.github_repo = repo;
   } catch {
     // The fetch or push that follows reports the problem.
@@ -399,6 +421,9 @@ export async function saveToGitHub(project, cid, branch, run, { undo = false, lo
 
 export async function prepareGitHubRun(project, cid, runId, log) {
   const { folder, github_base: base } = project;
+  if (!await fs.stat(path.join(folder, '.git')).catch(() => null)) {
+    throw new GitHubError('The GitHub clone is missing. Restore the project files or choose its clone in Setup.');
+  }
   const saved = chatBranch(project.id, cid);
   const current = await currentBranch(folder);
   let warning;

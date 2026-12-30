@@ -399,6 +399,19 @@ CREATE TABLE IF NOT EXISTS memory_history (
 );
 CREATE INDEX IF NOT EXISTS memory_history_path ON memory_history(project_id, path, id);
 
+-- One version chain per GitHub repository. The newest row is the map, NULL marks a deletion.
+CREATE TABLE IF NOT EXISTS repository_maps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo TEXT NOT NULL COLLATE NOCASE,
+  previous_id INTEGER,
+  content TEXT,
+  checked_commit TEXT,
+  action TEXT NOT NULL,
+  changed_at TEXT NOT NULL,
+  changed_by TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS repository_maps_repo ON repository_maps(repo, id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
   path, content, content='memory_entries', content_rowid='id'
 );
@@ -565,6 +578,9 @@ addColumnIfMissing('conversation_meta', 'github_branch', 'TEXT');
 addColumnIfMissing('conversation_meta', 'github_pr', 'TEXT');
 addColumnIfMissing('projects', 'github_repo', 'TEXT');
 addColumnIfMissing('projects', 'github_base', 'TEXT');
+db.exec('CREATE INDEX IF NOT EXISTS projects_repo_agent ON projects(github_repo COLLATE NOCASE, agent)');
+addColumnIfMissing('projects', 'pending_handover', 'TEXT');
+addColumnIfMissing('chat_queue', 'handover', 'TEXT');
 addColumnIfMissing('runs', 'github_branch', 'TEXT');
 addColumnIfMissing('runs', 'github', 'TEXT');
 // Folders in the sidebar that the owner puts projects in (src/sidebarFolders.js). Not folders on disk: a project's own

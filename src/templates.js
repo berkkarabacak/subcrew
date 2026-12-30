@@ -52,7 +52,7 @@ export const PROGRESS_TEMPLATE = `# Progress log
 
 One entry per session, oldest first, appended at the end of this file.
 Each entry starts with a level-2 heading such as \`## 2026-01-31 14:00 — Added login page\`
-and lists what was done, what failed, and the exact next step.
+Use up to 10 lines for key files, decisions, tests and results, open points and the exact next step.
 `;
 
 export const DECISIONS_TEMPLATE = `# Decisions

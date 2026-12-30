@@ -261,7 +261,7 @@ function currentPullRequest(project) {
   return { number: pr.number, url: `https://github.com/${repo}/pull/${pr.number}` };
 }
 
-function projectSummary(p) {
+function projectSummary({ pending_handover, ...p }) {
   const { label, long, billing } = projectAgent(p.agent);
   const runBlockedReason = projectRunBlock(p.agent);
   const last = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1").get(p.id);

@@ -133,6 +133,10 @@ The signed-in browser has a microphone and a text-capable assistant panel on eve
   - `/memories/progress.md`: a note per session;
   - `/memories/decisions.md`, and notes in `/memories/notes/`.
 
+  GitHub projects for the same repository also share `/memories/shared/map.md`. Agents can update it with the
+  memory tool. Keep it within 6,000 characters and save only useful file locations, run and test commands, traps
+  and lasting decisions. Fresh chats get the note, the commit it was checked at and up to 24 changed file names.
+
   Choose `codex` (ChatGPT), `kimi`, `antigravity`, `openai` (OpenAI API), `claude` or `openrouter` when creating a project. The project keeps that agent,
   except while it is out of usage or credit: then another agent may do its work for a while (section 3).
 - **The agents** are full coding agents. Inside their project folder they read and write files and run commands:
@@ -293,9 +297,9 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 | `activity` | How the agents spent their time, day by day for up to 90 days: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. With a `project`, its idle time counts on days it worked or worked in the week before, and on every day it has keep going on. `availability` gives each agent's state now (as in `status`: `available`, `unavailable_reason`, `available_again_at`, `takes_new_work_instead`) and its time out in the period: `out_hours`, `times_out`, `out_hours_by_reason` (`usage`, `credit`, `refused`, `cap`) and `stood_in` (how often it took over another agent's project). Tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time, so the shares overlap. Only reads | [`period` (`today`/`7d`/`30d`/`90d`, default `7d`), `project`, `agent`] |
 | `list_projects` | Project IDs, names, agents (and their own agent while another stands in), OpenRouter models, queues, schedules, last sessions (with `ended_at`), and for an idle project `idle_since`, `idle_reason` and `open_plan_steps` | none |
 | `get_project` | Agent, folder, limits, plan steps, queue, recent conversations, and since when and why it is idle, for one project | `project` |
-| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`openai`/`claude`/`openrouter`, or `suggested` for the top subscription in the level's `suggested_order`; with `allow_paid: true` a paid agent may be taken), [`allow_paid`, `schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
-| `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`, `detail`] |
-| `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat`), [`detail`, `wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
+| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`openai`/`claude`/`openrouter`, or `suggested` for the top subscription in the level's `suggested_order`; with `allow_paid: true` a paid agent may be taken), [`repo`, `base`, `force_new`, `from`, `allow_paid`, `schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
+| `send_message` | Sends a task, answer or follow-up and waits for the reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `from`, `wait_seconds`, `detail`] |
+| `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat` and `from`), [`detail`, `wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
 | `wait_for_reply` | Follows one or more tickets, or waits until a project's agent has nothing left to do | `ticket`, `tickets` (up to 10) or `project`, [`detail`, `wait_seconds`, `wait_for` for a ticket list (default `"any"`)] |
 | `wait_for_idle` | Waits until one of the projects becomes idle (nothing runs, nothing waits for its turn), so you can give it its next job. Returns at once when none of them is working. Answers `checked_at`, `became_idle`, `still_working` and `already_idle` | [`projects` (up to 20; default: the ones you worked with in the last 7 days), `since` (the previous answer's `checked_at`), `wait_seconds`, `include_already_idle` (default false)] |
 | `get_conversation` | The messages of a conversation, session by session, with outcome, cost and changed files | `project`, [`conversation_id`, `last_sessions` (default 5)] |
@@ -388,10 +392,31 @@ project folder. The owner merges the pull request.
 
 ## 5. Working well with the agents
 
+### Choosing where to work
+
+- Continue the current chat for a follow-up on the same change.
+- For a new task in the same code, use `send_message` with `new_chat: true` in an existing project.
+- Create a project only for other code or simultaneous work in separate files. Use several agents on one task only when their parts are independent.
+
+For GitHub work, pass `force_new: false` to `create_project`. If an idle project matches the repo, agent and any
+requested base, the reply gives `created: false` and a `hint` naming the most recent match from the past 14 days.
+Send the task there yourself. Otherwise the app creates the project. Use `force_new: true` to create a separate
+clone. Older clients that omit this field still create the project and may get a hint.
+
+If the current chat has at least 10 sessions or the last averaged over 120,000 input tokens per step,
+`send_message` may return a one-line hint when idle. The message has already been sent. Never resend it.
+
+### Passing work to another agent
+
+On `send_message` or `create_project`, use `"from": 7` for project 7 or `"from": "chat:43"` for conversation 43.
+The app puts only the last progress entry from that source into the agent's prompt (up to 10 lines and 2,000
+characters). For a new project it goes into the first session. Use only sources the user named or that you
+created. Leave the key files, decision, test results, open points and next step in the progress entry.
+
 ### New work
 1. `status`: are the agents ready, and what does each have left? Take the first agent in the level's
    `suggested_order` (subscriptions before paid agents), or pass `agent: "suggested"` to `create_project`.
-2. `create_project` with a good **brief**. The agent reads it at the start of every session. Include:
+2. Check `list_projects` first. If you need a new project, give `create_project` a **brief** covering the following.
    - what to build and for whom;
    - the tech stack and constraints;
    - what "done" means;
