@@ -96,12 +96,20 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 | Where | What you can do |
 | --- | --- |
 | **Left side** | Your projects, each with its conversations (newest first). **New chat** starts a fresh conversation. A **blue** dot means the agent is working there, a **red** one that something needs your attention. |
-| **Chat** | Type a message and press **Enter**: the agent works on it right away, and you watch its answer and its steps live. Scheduled sessions continue the same conversation. **Stop** ends the agent's work safely. Under each session: how long it took, which files changed, and **Undo: restore the folder to before this**. To clear old chats, press **Select chats** in the sidebar, tick chats, whole projects or **Select all**, then **Delete**. The list of all chats on the start page has **Select** and **Delete all** too. |
+| **Chat** | Type a message and press **Enter** to watch the agent work live. Scheduled sessions continue the same conversation. **Stop** ends the agent's work safely. Check the result at the end of each session. To clear old chats, press **Select chats** in the sidebar, tick chats, whole projects or **Select all**, then **Delete**. The list of all chats on the start page has **Select** and **Delete all** too. |
 | **Message queue** | While the agent works, just keep typing. Your messages wait in a list above the message box, and the agent gets them **one at a time**, each when it finishes its current reply. **Edit** (✎) puts a message back into the box, **✕** removes it. After **Stop** or a failed session, waiting messages are held until you press **Send** (or **Send all**). |
 | **Scheduled tasks** (bottom left) | Every project's schedule: switch it **on or off**, **Change schedule** (for example from every 30 minutes to every 2 hours), **Run now**. |
 | **Memory** tab | **Brief** (what to build), **Plan** (a checklist you can edit), **Progress** (one note per session), notes, search, history of every change. |
 | **Runs** tab | Every session in a list: when, how it went, cost, files changed. Click one to open it in its conversation. |
 | **Setup** tab | Name, folder, instructions, model, limits, schedule and **Keep going**: when nothing is waiting, the agent continues the plan by itself (off by default). The **folder** and **website** buttons are at the top right. |
+
+### Checking a result
+
+When a session changes files, its result appears at the end of the chat. Open the file count to see the names. The card shows the start of the agent's reply and highlights a closing question or request for a decision when it recognises one. Open **More from the agent** for longer replies. Plain answers stay in the chat as usual. This works in older chats too, without another call to the agent.
+
+**Tests passed** means Subcrew saw a test command succeed. **Tests failed** means at least one failed, even if a later attempt passed. **No tests seen** means Subcrew couldn't match a recognised test command to a result. The agent's words alone never count. Open the steps to check what ran.
+
+In the current chat, **Continue** sends “continue” as a normal message and leaves your draft alone. **Undo** asks before restoring the whole folder to its state before that session, including reversing any later changes. It needs a restore point. These actions are hidden for guests, in view-only chats and while the project is running.
 
 **To steer the agent**, tell it in the chat, or edit the **Brief** or the **Plan**. Later sessions follow your changes.
 
@@ -149,7 +157,7 @@ Voice uses **OpenAI Realtime (`gpt-realtime`, Marin voice)** with your saved key
 | A ChatGPT session failed with **"not signed in"** or **"not installed"** | Settings → **ChatGPT** → **Sign in**. Use **Install Codex CLI** first if it is missing. |
 | A ChatGPT session failed with **"usage limit"** | Your ChatGPT plan's Codex limit is used up for now. Another agent finishes the request if one is free; otherwise it waits and starts by itself when ChatGPT is back. |
 | A project says its **folder was not found** | The folder was moved or not copied along. Open the project → **Setup** → **Browse…** to where it is now → **Save**. |
-| The agent made a mess | In the chat, under that session: **Undo: restore the folder to before this** (older sessions: **Runs** tab → click the session). |
+| The agent made a mess | In the chat, choose **Undo** under that session (older sessions: **Runs** tab → click the session). |
 | `start.bat` shows an error | Check the internet connection and start it again. If it keeps failing, send the file `data\logs\setup.log` to whoever gave you the app. |
 | Anything else | Settings → **Help and troubleshooting** shows a health check, **Open log folder**, **Restart app** and **Shut down app**. |
 

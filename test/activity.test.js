@@ -144,6 +144,43 @@ test('unionMs counts overlapping and parallel intervals once and clips them to t
   assert.equal(activity.unionMs([[0, 10], [5, NaN], [30, 20]]), 10);
 });
 
+test('only completed test commands count, and any recorded failure wins', () => {
+  const command = { log_seq: 2, kind: 'command', is_test: true, status: 'ok' };
+  const logs = [
+    { seq: 1, type: 'assistant', content: 'Tests passed.' },
+    { seq: 2, type: 'tool', content: '$ npm test' },
+    { seq: 3, type: 'tool_result', content: 'ok' },
+  ];
+  assert.equal(activity.testOutcome([command], logs), 'passed');
+  for (const status of ['interrupted', 'unknown', 'stopped', null]) {
+    assert.equal(activity.testOutcome([{ ...command, status }], logs), null);
+  }
+  assert.equal(activity.testOutcome([{ ...command, kind: 'edit' }], logs), null);
+  const failure = { ...command, log_seq: 4, status: 'failed' };
+  assert.equal(activity.testOutcome([command, failure], logs), 'failed');
+  assert.equal(activity.testOutcome([failure, command], logs), 'failed');
+  assert.equal(activity.testOutcome([command], [{ ...logs[1], content: "$ /bin/bash -lc 'npm test'" }]), 'passed');
+  for (const content of ['$ npm test || true', '$ npm test | tail', '$ echo "npm test"', '$ npm run build', '$ npm test\nexit 0',
+    '$ node --test-reporter=spec app.js', '$ pytest --collect-only', '$ npm test --help']) {
+    assert.equal(activity.testOutcome([command], [{ ...logs[1], content }]), null, content);
+  }
+});
+
+test('older sessions need a test command paired with its own result', () => {
+  const command = { type: 'tool', content: 'PS> node --test' };
+  const pass = { type: 'tool_result', content: '# pass 3\n# fail 0' };
+  const said = { type: 'assistant', content: '$ npm test\nTests passed' };
+  assert.equal(activity.testOutcome([], [command, pass]), 'passed');
+  assert.equal(activity.testOutcome([], [command, { type: 'tool_error', content: 'Error' }]), 'failed');
+  assert.equal(activity.testOutcome([], [command, { ...pass, content: '2 failed' }]), 'failed');
+  for (const logs of [[said], [said, pass], [command], [command, said, pass],
+    [command, { type: 'tool', content: 'Read index.js' }, pass],
+    [{ type: 'tool', content: '$ ls' }, command, pass],
+    [{ type: 'memory', content: '$ npm test' }, pass]]) {
+    assert.equal(activity.testOutcome([], logs), null);
+  }
+});
+
 test('isTestCommand finds test runs and leaves other commands alone', () => {
   for (const label of [
     '$ npm test', '$ npm run test', '$ npm run test:unit', '$ pnpm test', '$ yarn test --watch=false', 'PS> npm test',

@@ -736,7 +736,18 @@ details.steps > summary:hover { color: var(--text); }
 .end-row .linklike { font-size: 13px; }
 .end-error { color: var(--red); font-size: 13px; margin-top: 4px; white-space: pre-wrap; }
 .end-note { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
-.end-files { margin-top: 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+.result-card { margin-block: 14px; padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); overflow-wrap: anywhere; }
+.result-card summary { cursor: pointer; color: var(--accent-dark); font-size: 14px; padding: 5px 0; }
+.result-card .prose { font-size: 16px; }
+.result-more, .result-decision { margin-top: 6px; }
+.result-decision strong { font-size: 13px; color: var(--muted); }
+.result-checks { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; font-size: 14px; color: var(--muted); margin: 6px 0; }
+.result-files[open] { width: 100%; }
+.result-files .files { padding: 6px 0; }
+.tests-passed { color: var(--green); }
+.tests-failed { color: var(--red); }
+.result-card .end-row { padding-top: 8px; border-top: 1px solid var(--border); gap: 6px 10px; }
+.result-card .end-facts { margin-right: auto; }
 .working { display: flex; align-items: center; gap: 10px; margin: 18px 0 6px 42px; color: var(--muted); font-size: 14px; }
 .working-time { color: var(--faint); font-variant-numeric: tabular-nums; }
 /* feat/activity-log: "Running a command · 45s" or "Working · 12s since the last step". */

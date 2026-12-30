@@ -43,6 +43,49 @@ export function isTestCommand(label) {
   return TEST_COMMAND.test(line);
 }
 
+// A shell pipeline or a recovery command can succeed even when the tests failed.
+// Only report the outcome of an identifiable test invocation, including Codex's shell wrapper.
+function directTest(label) {
+  const command = String(label).trim()
+    .replace(/^(?:\$|PS>|>|Bash|Shell|PowerShell)\s+/i, '')
+    .replace(/^(?:\S*\/)?(?:ba|z)?sh -l?c (['"])(.*)\1$/i, '$2')
+    .replace(/\s+# .*/, '')
+    .replace(/^cd [^;&|\n]+&&\s*/, '');
+  if (/[;&|\n`]|… \[\d+ more characters\]/.test(command)) return false;
+  if (/\s(?:--(?:help|version|list|listTests|collect-only|dry-run)|-h)(?:\s|$)/i.test(command)) return false;
+  const match = TEST_COMMAND.exec(command);
+  return match?.index === 0 && (!command[match[0].length] || /\s/.test(command[match[0].length]));
+}
+
+/** Evidence from one run. A failed test stays visible even if another test passed. */
+export function testOutcome(steps, logs) {
+  let outcome = null;
+  if (steps.length) {
+    const commands = new Map(logs.filter((l) => l.type === 'tool').map((l) => [l.seq, l.content]));
+    for (const step of steps) {
+      if (step.kind !== 'command') continue;
+      const label = commands.get(step.log_seq);
+      if (label == null ? !step.is_test : !directTest(label)) continue;
+      if (step.status === 'failed') return 'failed';
+      if (step.status === 'ok') outcome = 'passed';
+    }
+    return outcome;
+  }
+
+  // Before step records, only an isolated tool call immediately followed by its
+  // result is unambiguous. Parallel calls can return in either order.
+  for (const [i, log] of logs.entries()) {
+    if (log.type !== 'tool' || !directTest(log.content)) continue;
+    if (['tool', 'memory'].includes(logs[i - 1]?.type)) continue;
+    const result = logs[i + 1];
+    if (result?.type === 'tool_error') return 'failed';
+    if (result?.type !== 'tool_result' || !result.content.trim()) continue;
+    if (/\bexit code[: ]+-?[1-9]\d*\b|\b[1-9]\d* (?:tests? )?failed\b|^# fail [1-9]|^(?:tests? )?fail(?:ed)?\b/im.test(result.content)) return 'failed';
+    outcome = 'passed';
+  }
+  return outcome;
+}
+
 /** The first line of a step's log text, redacted, at most 200 characters. */
 export function stepLabel(text) {
   if (text == null) return null;

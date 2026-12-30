@@ -77,7 +77,7 @@ import {
 } from './system.js';
 import { kimiCommand, invalidateKimiStatus, kimiSetupScript } from './agents/kimiInfo.js';
 // feat/activity-log: when the app started, stopped or was asleep.
-import { recordAppStart, recordAppStop, runStepTimes } from './activity.js';
+import { recordAppStart, recordAppStop, runStepTimes, testOutcome } from './activity.js';
 
 const EXIT_ALREADY_RUNNING = 3;
 const EXIT_RESTART = 75;
@@ -223,6 +223,13 @@ function runRow(r) {
     restore_ref: restoreRef ? { type: restoreRef.type, commit: restoreRef.commit, warning: restoreRef.warning, files: restoreRef.files } : null,
     restore_available: branchIsCurrent && restorePointAvailable(restoreRef),
   };
+}
+
+const logsFor = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
+function chatRun(run, { labels = true } = {}) {
+  const logs = logsFor.all(run.id);
+  const steps = runStepTimes(run.id, { labels });
+  return { ...runRow(run), logs, steps, test_outcome: run.status === 'running' ? null : testOutcome(steps, logs) };
 }
 
 function currentPullRequest(project) {
@@ -1008,6 +1015,11 @@ app.post('/api/projects/:id/chat', wrap(async (req, res) => {
   if (message.length > MAX_MESSAGE_LENGTH) throw httpError(400, `The message is too long (${message.length} characters, the limit is ${MAX_MESSAGE_LENGTH}).`);
   // Starting the agent needs it to be ready; a message that only joins the queue does not.
   if (!activeRunId(p.id) && !pausedSince()) await ensureAgentReady(p);
+  // Continue belongs to the displayed chat, even if another tab started work while this one was open.
+  if (req.body?.expected_conversation_id != null &&
+      (activeRunId(p.id) || requireProject(p.id).conversation_id !== req.body.expected_conversation_id)) {
+    throw httpError(409, 'This chat is no longer current or the agent is busy. Check the latest session before continuing.');
+  }
   const r = sendMessage(p.id, message, { newConversation: Boolean(req.body?.new_conversation), attribution: requestAttribution(req) });
   if (r.status === 'skipped') throw httpError(409, `The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
   // feat/agent-stand-in: accepted, but it waits until its agent is back (or another agent can take it).
@@ -1208,7 +1220,6 @@ app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
   if (req.query.summary === '1') return conversation;
   const cid = conversation.id;
   const { runs, earlier } = conversationRuns(p.id, cid, { before: Number(req.query.before) || null });
-  const logsFor = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
   return {
     id: cid,
     title: conversation.title,
@@ -1217,7 +1228,7 @@ app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
     pinned: conversation.pinned,
     deleted: conversation.deleted,
     // feat/activity-log: steps (by log line) give the chat each step's duration; the chat needs no labels.
-    runs: runs.map((r) => ({ ...runRow(r), logs: logsFor.all(r.id), steps: runStepTimes(r.id, { labels: false }) })),
+    runs: runs.map((r) => chatRun(r, { labels: false })),
   };
 }));
 
@@ -1379,8 +1390,7 @@ app.get('/api/projects/:id/runs', wrap((req) => {
 app.get('/api/runs/:id', wrap((req) => {
   const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(Number(req.params.id));
   if (!run) throw httpError(404, 'Run not found');
-  const logs = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq').all(run.id);
-  return { ...runRow(run), logs, steps: runStepTimes(run.id) }; // feat/activity-log: steps
+  return chatRun(run);
 }));
 
 /** Puts a project's folder back to how it was before run `runId` (the run's "Undo", or Claude Code). */
