@@ -21,7 +21,7 @@ import { budgetPaused } from '../projects.js';
 import { killTree } from './processes.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
-import { describeToolUse, clip } from '../logFormat.js';
+import { describeToolUse, clip, clipResult } from '../logFormat.js';
 import { redact } from '../redact.js';
 import { NO_STEPS, addUsage, codexStepKind, usageSince } from '../activity.js';
 
@@ -256,7 +256,7 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
           const output = String(item.aggregated_output ?? '').trim();
           const failed = item.status === 'failed' || (item.exit_code != null && item.exit_code !== 0);
           const text = `${output}${failed && item.exit_code != null ? `\n(exit code ${item.exit_code})` : ''}`.trim();
-          const result = text ? log(failed ? 'tool_error' : 'tool_result', clip(text, 1500)) : null;
+          const result = text ? log(failed ? 'tool_error' : 'tool_result', clipResult(text, true)) : null;
           steps.end(stepKey(item), { status: failed ? 'failed' : 'ok', exitCode: item.exit_code ?? null, outputChars: String(item.aggregated_output ?? '').length, resultSeq: result?.seq });
         }
         break;

@@ -185,7 +185,7 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
         steps.promptSent(at);
         const main = !msg.parent_tool_use_id;
         if (main && msg.type === 'assistant' && msg.message?.content?.some((b) => THINKING_BLOCKS.has(b.type))) steps.thinking(lastEventAt, at);
-        for (const entry of formatMessage(msg)) {
+        for (const entry of formatMessage(msg, steps.isCommand)) {
           const logged = log(entry.type, entry.content);
           // A subagent's own tool calls (parent_tool_use_id) run inside its Task step: they are not steps of their own.
           const kind = entry.toolUse && main ? toolStepKind(entry.toolUse.name) : null;

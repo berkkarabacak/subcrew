@@ -1,6 +1,6 @@
 # The tests on Linux and Windows, and the web version deployed exactly as deploy/HANDOVER.md describes it, on an x86-64 and on an
 # ARM64 server, on GitHub's own machines. Only the last job, for changes of main that passed all of that, updates
-# Berk's real server (deploy/auto-deploy.sh).
+# the production server (deploy/auto-deploy.sh).
 name: CI
 
 on:
@@ -105,11 +105,11 @@ jobs:
 
   deploy:
     name: Deploy to the server
-    # Every change of main that passed the checks above goes to Berk's server (deploy/auto-deploy.sh on the server).
+    # Every change of main that passed the checks above goes to the production server (deploy/auto-deploy.sh on the server).
     # Never for pull requests, other branches or copies of this repository. The key and the server's address are in
     # the repository's "production" environment, which only main can use.
     needs: [tests, tests-windows, container]
-    if: (github.repository == 'berkkarabacak/subcrew' || github.repository == 'berkkarabacak/berkcode') && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.repository == 'berkkarabacak/subcrew' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     environment:

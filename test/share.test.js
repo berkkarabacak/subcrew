@@ -1,4 +1,4 @@
-// "Share the app with family and friends": the ZIP for another computer, and the settings a copy brings along.
+// "Share the app with other users": the ZIP for another computer, and the settings a copy brings along.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

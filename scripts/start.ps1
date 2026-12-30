@@ -59,7 +59,7 @@ function Open-Browser([string]$Url) {
 }
 
 # True when both paths are the same app folder, also when one of them is written differently
-# (short 8.3 names such as C:\Users\ODINLO~1, links or mapped drives): a probe file made in one must appear in the other.
+# (short 8.3 names such as C:\Users\EXAMPL~1, links or mapped drives): a probe file made in one must appear in the other.
 function Test-SamePath([string]$A, [string]$B) {
   if (-not $A -or -not $B) { return $false }
   try {

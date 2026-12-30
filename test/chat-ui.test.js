@@ -123,13 +123,13 @@ test('ChatGPT offers only the selected model’s reasoning levels and saves a ch
   assert.deepEqual(calls, [{ method: 'PUT', url: '/api/projects/23', body: { effort: 'xhigh' } }]);
 });
 
-const githubProject = { github_repo: 'berkkarabacak/berkcode', github_base: 'main' };
+const githubProject = { github_repo: 'example/subcrew', github_base: 'main' };
 const githubRun = (state = 'open') => ({
   id: 149,
   github: {
     branch: 'agent/17-149-13febcab',
     commit: '13febcab0123456789',
-    pull_request: { number: 19, state, url: 'https://github.com/berkkarabacak/berkcode/pull/19' },
+    pull_request: { number: 19, state, url: 'https://github.com/example/subcrew/pull/19' },
   },
 });
 
@@ -139,7 +139,7 @@ test('the GitHub card uses the latest GitHub run and links its PR, branch and sh
   assert.match(html, /main <span class="github-arrow">←<\/span> agent\/17-149-13febcab/);
   assert.match(html, />#19<\/a><span class="github-pr-state draft">Draft<\/span>/);
   assert.match(html, />13febca<\/a>/);
-  assert.match(html, /class="btn small github-view-pr" href="https:\/\/github\.com\/berkkarabacak\/berkcode\/pull\/19" target="_blank" rel="noopener">View PR<\/a>/);
+  assert.match(html, /class="btn small github-view-pr" href="https:\/\/github\.com\/example\/subcrew\/pull\/19" target="_blank" rel="noopener">View PR<\/a>/);
   assert.doesNotMatch(html, /#18|agent\/old/);
 });
 
@@ -324,8 +324,16 @@ test('only changed, finished sessions get a card, with escaped text and a separa
   assert.match(html, /\+ &lt;img&gt;.*~ a&amp;b.*− old.txt/);
   assert.doesNotMatch(html, /<script>|<this>|<img>/);
   for (const word of ['Updated', 'Extra details', 'Keep &lt;this&gt;']) assert.equal(html.split(word).length, 2);
-  assert.match(render({ ...run, test_outcome: 'passed' }), /class="tests-passed">Tests passed/);
-  assert.match(render({ ...run, test_outcome: 'failed' }), /class="tests-failed">Tests failed/);
+  assert.match(render({ ...run, test_outcome: 'passed' }), /class="tests-passed">Last tests passed/);
+  assert.match(render({ ...run, test_outcome: 'failed' }), /class="tests-failed">Last tests failed/);
+  assert.match(render({ ...run, test_outcome: 'unknown' }), /Tests ran, result not clear/);
+  const checks = (test_outcome, earlier_tests_failed) =>
+    render({ ...run, test_outcome, earlier_tests_failed }).split('class="result-checks"')[1].replace(/<[^>]*>/g, '');
+  assert.match(checks('passed', true), /Last tests passed · earlier tests failed/);
+  assert.match(checks('unknown', true), /Tests ran, result not clear · earlier tests failed/);
+  assert.doesNotMatch(checks('failed', true), /earlier tests failed/);
+  assert.doesNotMatch(checks('passed', false), /earlier tests failed/);
+  assert.doesNotMatch(checks('unknown', false), /earlier tests failed/);
   assert.equal(render({ ...run, changed_count: 0 }), '');
   assert.equal(render({ ...run, status: 'running' }), '');
 });

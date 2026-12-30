@@ -6,6 +6,9 @@ import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
 import { DEFAULT_TASK_LEVELS, parseTaskLevels } from '../public/js/taskLevels.js';
 import { DEFAULT_STAND_IN_ORDER, parseStandInOrder } from '../public/js/availability.js';
 
+/** The computer's own time zone (on a server: TZ), for projects that name none. */
+export const SYSTEM_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
 export const DEFAULTS = {
   picture_jobs: false,
   picture_api: true,

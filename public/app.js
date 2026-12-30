@@ -1723,6 +1723,7 @@ async function runNow(projectId) {
 // ---------------- schedule editor ----------------
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const LOCAL_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const TIMEZONES = (() => {
   try {
     return Intl.supportedValuesOf('timeZone');
@@ -1762,7 +1763,7 @@ function scheduleEditorHtml(schedule, timezone) {
         <div class="muted small">Standard cron syntax with 5 fields. Only for advanced use.</div>
       </div>
       <label>Timezone</label>
-      <input type="text" name="timezone" list="tz-list" value="${esc(timezone || 'Europe/Istanbul')}" style="max-width:320px"/>
+      <input type="text" name="timezone" list="tz-list" value="${esc(timezone || LOCAL_TIMEZONE)}" style="max-width:320px"/>
       <datalist id="tz-list">${TIMEZONES.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
       <div class="field-msg" data-preview></div>
     </div>`;
@@ -1770,7 +1771,7 @@ function scheduleEditorHtml(schedule, timezone) {
 
 function readSchedule(root) {
   const type = $('[name=stype]:checked', root)?.value || 'daily';
-  const timezone = $('[name=timezone]', root).value.trim() || 'Europe/Istanbul';
+  const timezone = $('[name=timezone]', root).value.trim() || LOCAL_TIMEZONE;
   let schedule;
   if (type === 'interval') schedule = { type, minutes: Number($('[name=interval]', root).value) || 60 };
   else if (type === 'daily') schedule = { type, time: $('[name=time_daily]', root).value || '09:00' };
@@ -1977,7 +1978,7 @@ async function renderNewProject() {
     serverMode: state.serverMode,
     settings: state.settings ?? {},
     taskPrompt: templates.task_prompt,
-    scheduleHtml: scheduleEditorHtml(null, 'Europe/Istanbul'),
+    scheduleHtml: scheduleEditorHtml(null, LOCAL_TIMEZONE),
   });
   state.editing = false;
   const form = $('#new-form');

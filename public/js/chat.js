@@ -508,13 +508,15 @@ export function resultHtml(run, reply, folder) {
       <summary>${esc(run.changed_count)} file${run.changed_count === 1 ? '' : 's'} changed</summary>
       ${filesHtml(run.changed_files)}
     </details>
-    ${testHtml(run.test_outcome)}
+    ${testHtml(run)}
   </div>`;
 }
 
-function testHtml(outcome) {
-  if (outcome === 'passed') return '<strong class="tests-passed">Tests passed</strong>';
-  if (outcome === 'failed') return '<strong class="tests-failed">Tests failed</strong>';
+function testHtml({ test_outcome, earlier_tests_failed }) {
+  const earlier = earlier_tests_failed ? ' · earlier tests failed' : '';
+  if (test_outcome === 'passed') return `<span><strong class="tests-passed">Last tests passed</strong>${earlier}</span>`;
+  if (test_outcome === 'failed') return '<strong class="tests-failed">Last tests failed</strong>';
+  if (test_outcome === 'unknown') return `<span>Tests ran, result not clear${earlier}</span>`;
   return '<span>No tests seen</span>';
 }
 
@@ -567,7 +569,7 @@ function renderTurnEnd(turn) {
       <span class="end-head">${head}</span>
       ${starter}
       ${facts.length ? `<span class="end-facts">${facts.map(esc).join(' · ')}</span>` : ''}
-      ${!changed && r.test_outcome ? testHtml(r.test_outcome) : ''}
+      ${!changed && r.test_outcome ? testHtml(r) : ''}
       <button type="button" class="small" data-restore hidden>Undo</button>
       <button type="button" class="small" data-continue hidden>Continue</button>
     </div>

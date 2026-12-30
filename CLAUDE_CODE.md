@@ -1,6 +1,6 @@
 ---
 name: agent-runner
-description: Use ChatGPT (Codex), Kimi, Antigravity, OpenAI API, Claude, OpenRouter or OpenAI API through the agent-runner MCP tools. Set up the connection, delegate work, send messages, wait for replies, and check or undo changes.
+description: Use ChatGPT (Codex), Kimi, Antigravity, Claude, OpenRouter or OpenAI API through the agent-runner MCP tools. Set up the connection, delegate work, send messages, wait for replies, and check or undo changes.
 ---
 
 # Claude Agent Runner: a guide for Claude Code
@@ -9,7 +9,7 @@ You are Claude Code. This guide shows how to use **Claude Agent Runner**, an app
 projects, as your team of sub-agents. You can give them coding work, chat with them back and forth, and check what
 they did. Their work uses the app's Anthropic, OpenRouter or OpenAI API key, or its ChatGPT, Kimi and Antigravity accounts. Hand implementation work to them and keep your own messages and reads short.
 
-The app belongs to Berk Karabacak. His family and friends use it too.
+Several people may share the same installation and projects.
 
 ## 1. Connect once
 
@@ -54,14 +54,14 @@ than the `wait_seconds` you use.
 
 ```bash
 mkdir -p ~/.claude/skills/agent-runner
-curl -fsSL https://raw.githubusercontent.com/berkkarabacak/berkcode/main/CLAUDE_CODE.md -o ~/.claude/skills/agent-runner/SKILL.md
+curl -fsSL https://raw.githubusercontent.com/berkkarabacak/subcrew/main/CLAUDE_CODE.md -o ~/.claude/skills/agent-runner/SKILL.md
 ```
 
 In Windows PowerShell:
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\.claude\skills\agent-runner" | Out-Null
-Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/CLAUDE_CODE.md -OutFile "$HOME\.claude\skills\agent-runner\SKILL.md"
+Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/subcrew/main/CLAUDE_CODE.md -OutFile "$HOME\.claude\skills\agent-runner\SKILL.md"
 ```
 
 ### Agent links
@@ -529,7 +529,7 @@ for (;;) {
 
 ## 6. Rules
 
-- **Only work on projects the user named or that you created.** The others belong to Berk's family and friends: do not
+- **Only work on projects the user named or that you created.** Other projects may belong to other users. Do not
   message, stop, undo, change or delete them.
 - **Ask the user first** before:
   - `undo`, which loses changes;

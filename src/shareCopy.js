@@ -1,4 +1,4 @@
-// "Share the app with family and friends": one ZIP file of this app for another computer. It holds the app itself
+// "Share the app with other users": one ZIP file of this app for another computer. It holds the app itself
 // and, if the owner wants, their Claude API key (claudeapi.key, read at the first start) and settings for the new
 // computer (copy-settings.json, applied once). The owner's projects, history, settings and downloads stay out.
 import fs from 'node:fs';

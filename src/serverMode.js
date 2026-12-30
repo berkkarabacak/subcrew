@@ -3,7 +3,7 @@
 // and the features that only make sense on the owner's Windows computer are switched off.
 export const SERVER_MODE = process.env.RUNNER_SERVER === '1';
 
-/** The address people open, for example https://agents.berkkarabacak.com. Requests for other host names are refused. */
+/** The address people open, for example https://agents.example.com. Requests for other host names are refused. */
 export const PUBLIC_URL = String(process.env.RUNNER_PUBLIC_URL ?? '').trim().replace(/\/+$/, '');
 
 function parsed() {
