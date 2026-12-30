@@ -1,4 +1,4 @@
-import { AGENTS, agentProblem } from './agents.js';
+import { AGENTS, agentProblem, moreAgentIds } from './agents.js';
 import { agentIcon } from './agentIcons.js';
 import { $, $$, esc } from './util.js';
 import { LEVELS, LEVEL_LABELS, parseTaskLevels, pickTaskLevel, taskAgent } from './taskLevels.js';
@@ -56,13 +56,44 @@ export function wireLevelPicker(form, levels, { getInfo, onPick }) {
   return { selected, apply };
 }
 
+/** Move the existing cards so a late usage report keeps the radio selection and its listeners. */
+export function groupProjectAgents(form, settings, agents, recent) {
+  const other = moreAgentIds(settings, agents, recent);
+  if (!other.size) return;
+  const fold = $('.new-project-other-agents', form);
+  const grid = $('.new-project-agents', fold);
+  const focused = document.activeElement;
+  fold.hidden = false;
+  for (const card of $$('[data-agent-card]', form)) {
+    if (other.has(card.dataset.agentCard)) grid.append(card);
+  }
+  if ($('input:checked', fold) || fold.contains(focused)) fold.open = true;
+  if (fold.contains(focused)) focused.focus({ preventScroll: true });
+}
+
+export function wireProjectOptions(form) {
+  const options = $('.new-project-more', form);
+  const reveal = () => { options.open = true; };
+  // Invalid does not bubble. Open before the browser tries to focus a folded input.
+  options.addEventListener('invalid', reveal, true);
+  return reveal;
+}
+
 export function newProjectFormHtml({ serverMode = false, settings = {}, taskPrompt = '', scheduleHtml = '' }) {
   const levels = parseTaskLevels(settings.task_levels);
   return `
     <div class="new-project">
       <h1>New project</h1>
-      <p class="muted">Choose an agent and describe what you want to make.</p>
+      <p class="muted">Describe your project, then pick a task level or an agent.</p>
       <form id="new-form" class="new-project-form">
+        <section class="new-project-section">
+          <label for="new-project-name">Name</label>
+          <input id="new-project-name" type="text" name="name" placeholder="For example: My website" maxlength="200" required autofocus/>
+          <label for="new-project-brief">What should it build?</label>
+          <textarea id="new-project-brief" name="brief" class="new-project-brief" placeholder="For example: A simple personal website for me with a short introduction, my hobbies, a photo gallery and a contact section. It should look clean and work on phones."></textarea>
+          <div class="muted small new-project-template"><a href="javascript:void 0" id="use-template">Use a detailed template instead</a></div>
+        </section>
+
         <section class="new-project-section">
           <h2 id="new-project-levels">How hard is the work?</h2>
           <div class="task-level-picker" role="radiogroup" aria-labelledby="new-project-levels" aria-describedby="new-project-level-hint">
@@ -80,38 +111,33 @@ export function newProjectFormHtml({ serverMode = false, settings = {}, taskProm
               <span class="new-project-agent-status" data-agent-status="${id}"><span class="muted">Checking…</span></span>
             </label>`).join('')}
           </div>
-        </section>
-
-        <section class="new-project-section">
-          <label for="new-project-name">Name</label>
-          <input id="new-project-name" type="text" name="name" placeholder="For example: My website" maxlength="200" required autofocus/>
-          <label for="new-project-brief">What should it build?</label>
-          <textarea id="new-project-brief" name="brief" class="new-project-brief" placeholder="For example: A simple personal website for me with a short introduction, my hobbies, a photo gallery and a contact section. It should look clean and work on phones."></textarea>
-          <div class="muted small new-project-template"><a href="javascript:void 0" id="use-template">Use a detailed template instead</a></div>
-        </section>
-
-        ${serverMode ? '' : `<section class="new-project-section">
-          <label for="new-project-folder">Folder <span class="hint">The agent only works inside this folder.</span></label>
-          <div class="new-project-folder"><input id="new-project-folder" type="text" name="folder"/>
-            <button type="button" id="browse-folder">Browse…</button></div>
-          <div class="field-msg" id="folder-msg"></div>
-        </section>`}
-
-        <section class="new-project-section">
-          <label class="switch new-project-github-toggle"><input type="checkbox" id="github-enabled" role="switch"/>
-            <span class="slider" aria-hidden="true"></span><span>Work on a GitHub repository</span></label>
-          <div id="github-fields" class="new-project-github" hidden>
-            <label for="github-repo">Repository</label>
-            <input id="github-repo" type="text" name="repo" placeholder="owner/name or GitHub URL" disabled/>
-            <label for="github-base">Base branch <span class="hint">Optional; uses the repository’s default branch</span></label>
-            <input id="github-base" type="text" name="base" disabled/>
-            <p class="muted small">GitHub projects use a new or empty folder. Add your token in <a href="#/settings/github">Settings</a>.</p>
-          </div>
+          <details class="new-project-other-agents" hidden>
+            <summary>More agents</summary>
+            <div class="new-project-agents"></div>
+          </details>
         </section>
 
         <details class="advanced new-project-more">
           <summary>More options</summary>
           <div class="new-project-more-body">
+            ${serverMode ? '' : `<section class="new-project-section">
+              <label for="new-project-folder">Folder <span class="hint">The agent only works inside this folder.</span></label>
+              <div class="new-project-folder"><input id="new-project-folder" type="text" name="folder"/>
+                <button type="button" id="browse-folder">Browse…</button></div>
+              <div class="field-msg" id="folder-msg"></div>
+            </section>`}
+
+            <section class="new-project-section">
+              <label class="switch new-project-github-toggle"><input type="checkbox" id="github-enabled" role="switch"/>
+                <span class="slider" aria-hidden="true"></span><span>Work on a GitHub repository</span></label>
+              <div id="github-fields" class="new-project-github" hidden>
+                <label for="github-repo">Repository</label>
+                <input id="github-repo" type="text" name="repo" placeholder="owner/name or GitHub URL" disabled/>
+                <label for="github-base">Base branch <span class="hint">Optional; uses the repository’s default branch</span></label>
+                <input id="github-base" type="text" name="base" disabled/>
+                <p class="muted small">GitHub projects use a new or empty folder. Add your token in <a href="#/settings/github">Settings → More → GitHub</a>.</p>
+              </div>
+            </section>
             <div id="agent-options"></div>
             <section class="new-project-option-group">
               <h3>Limits per run</h3>

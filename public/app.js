@@ -15,7 +15,7 @@ import { enterPage } from './js/motion.js';
 // feat/activity-log: a session's timing header and clock times; the Runs tab's Waited and Tools.
 import { runLogLineHtml, runTimingHtml, runTools, runWaited, stepTimesOf } from './js/activity.js';
 import { openRouterModelHtml, openRouterProviderHtml, wireOpenRouterModel } from './js/openrouter.js';
-import { agentStatusHtml, newProjectFormHtml, wireLevelPicker } from './js/newProject.js';
+import { agentStatusHtml, groupProjectAgents, newProjectFormHtml, wireLevelPicker, wireProjectOptions } from './js/newProject.js';
 import { modelName, modelLabel } from './js/modelLabels.js';
 import { parseTaskLevels } from './js/taskLevels.js';
 import { AGENTS, EFFORT_LABELS } from './js/agents.js';
@@ -924,7 +924,7 @@ function moveProjectItems(p) {
 function projectMenu(button, p) {
   openMenu(button, [
     { label: 'Select', icon: 'check', run: () => startSelection('projects', { id: p.id, list: listOf(p) }) },
-    { heading: 'Move to folder' },
+    { heading: 'Move to sidebar folder' },
     ...moveProjectItems(p),
   ], { onClose: menuClosed });
 }
@@ -944,7 +944,7 @@ function selectionMoveMenu(button) {
   const ids = selectedProjects().map((p) => p.id);
   if (!ids.length) return;
   const items = state.folders.map((f) => ({ label: f.name, icon: 'folder', run: () => putProjects(ids, { kind: 'into', folder: f.id }, { selected: true }) }));
-  if (items.length) items.unshift({ heading: 'Move to folder' });
+  if (items.length) items.unshift({ heading: 'Move to sidebar folder' });
   items.push(
     { label: 'New folder…', icon: 'folder-plus', run: () => newFolder(ids) },
     { label: 'Take out of folder', icon: 'folder-minus', run: () => putProjects(ids, { kind: 'into', folder: 0 }, { selected: true }) }
@@ -1217,7 +1217,7 @@ function renderSelectionBar() {
   bar.innerHTML = `
     <div class="side-selection-count" role="status">${count} ${count === 1 ? s.kind.slice(0, -1) : s.kind} selected</div>
     <div class="side-selection-actions">
-      ${s.kind === 'projects' ? '<button type="button" class="small" data-selection-action="move">Move to folder…</button>' : ''}
+      ${s.kind === 'projects' ? '<button type="button" class="small" data-selection-action="move">Move to sidebar folder…</button>' : ''}
       ${s.kind === 'chats' ? `<button type="button" class="small" data-selection-action="all">${everyChat ? 'Select none' : 'Select all'}</button>` : ''}
       <button type="button" class="small danger" data-selection-action="delete" ${count ? '' : 'disabled'}>Delete</button>
       <button type="button" class="small" data-selection-action="cancel">Cancel</button>
@@ -1423,11 +1423,21 @@ async function router() {
     const enteringSettings = !settingsNav;
     settingsNav ??= settingsNavigation($('#settings-sidebar'), {
       back: previousRoute && previousRoute.name !== 'settings' ? previousHash || '#/' : '#/',
-      getContext: () => ({ route: state.route, flags: state, settings: state.settings, agents: agentsCache }),
+      getContext: () => {
+        const agents = { ...agentsCache };
+        for (const agent of failedAgentChecks) agents[agent] = { error: true };
+        return { route: state.route, flags: state, settings: state.settings, agents };
+      },
       onCurrentRow: (id) => revealSetting(view, id),
     });
     settingsNav.mount();
     if (enteringSettings) {
+      const nav = settingsNav;
+      if (!isMember(state)) loadRecentAgents().then((recent) => {
+        if (settingsNav !== nav) return;
+        state.recentAgents = recent;
+        nav.draw();
+      });
       for (const { id, subscription } of AGENTS) {
         if (subscription) loadAgent(id);
       }
@@ -1654,9 +1664,9 @@ $('#project-header').addEventListener('click', (event) => {
     const items = [{ label: 'New chat', icon: 'plus', run: () => { location.hash = `#/project/${p.id}/chat/new`; } }];
     if (r.tab !== 'chat') items.unshift({ label: 'Open chat', icon: 'chat', run: () => { location.hash = latestChatHref(p); } });
     if (c) items.push({ label: 'Rename chat…', icon: 'edit', run: () => renameChat(p, c, { focusSidebar: false }) });
-    items.push({ label: 'Move project to folder…', icon: 'folder', run: () => {
+    items.push({ label: 'Move to sidebar folder…', icon: 'folder', run: () => {
       const current = state.projects.find((project) => project.id === p.id) ?? p;
-      openMenu($('#top-session'), [{ heading: 'Move project to folder' }, ...moveProjectItems(current)], { align: 'left', onClose: menuClosed });
+      openMenu($('#top-session'), [{ heading: 'Move to sidebar folder' }, ...moveProjectItems(current)], { align: 'left', onClose: menuClosed });
     } });
     if (c && !c.deleted) items.push({ label: 'Delete chat…', icon: 'trash', danger: true, run: () => deleteChat(p, c) });
     openMenu(button, items, { align: 'left', onClose: menuClosed });
@@ -1664,7 +1674,7 @@ $('#project-header').addEventListener('click', (event) => {
     const openLocal = (target) => attempt(() => api('POST', `/api/projects/${p.id}/open`, { target }));
     const items = [];
     if (!p.active_run_id) items.push({ label: 'Run now', icon: 'play', run: () => runNow(p.id) });
-    items.push({ label: state.serverMode ? 'Download project files (ZIP)' : 'Open folder', icon: 'folder', run: () => {
+    items.push({ label: state.serverMode ? 'Download project files (ZIP)' : 'Open project folder', icon: 'folder', run: () => {
       if (state.serverMode) location.href = `/api/projects/${p.id}/download`;
       else openLocal('folder');
     } });
@@ -1767,19 +1777,23 @@ function readSchedule(root) {
   return { schedule, timezone };
 }
 
-function wireScheduleEditor(root) {
+function wireScheduleEditor(root, onError) {
+  let request = 0;
   const update = async () => {
+    const current = ++request;
     const type = $('[name=stype]:checked', root)?.value;
     $$('[data-s]', root).forEach((el) => (el.style.display = el.dataset.s === type ? '' : 'none'));
     const { schedule, timezone } = readSchedule(root);
     const preview = $('[data-preview]', root);
     const r = await api('POST', '/api/schedule/preview', { schedule, timezone }).catch((e) => ({ ok: false, message: e.message }));
+    if (request !== current) return;
     if (r.ok) {
       preview.className = 'field-msg ok';
       preview.innerHTML = `Next runs: ${r.next.map((d) => esc(fmtTime(d, timezone))).join(' · ')}`;
     } else {
       preview.className = 'field-msg bad';
       preview.textContent = r.message;
+      onError?.();
     }
   };
   root.addEventListener('input', update);
@@ -1809,17 +1823,28 @@ async function browseFolder(input, button, onPicked) {
   }
 }
 
-async function checkFolderField(input, msg) {
+async function checkFolderField(input, msg, onError) {
   const r = await api('POST', '/api/validate-folder', { folder: input.value }).catch((e) => ({ ok: false, message: e.message }));
   msg.className = `field-msg ${r.ok ? 'ok' : 'bad'}`;
   msg.textContent = r.message + (r.ok && r.is_git ? ' It is a git repository, so you can switch restore points to git commits in Setup.' : '');
   if (r.ok && r.folder) input.value = r.folder;
+  if (!r.ok) onError?.();
   return r.ok;
 }
 
 // ---- Agents ----
 
+async function loadRecentAgents() {
+  try {
+    const report = await api('GET', '/api/usage?period=30days');
+    return new Set(report.by_agent.filter(({ sessions }) => sessions > 0).map(({ agent }) => agent));
+  } catch {
+    return null;
+  }
+}
+
 const agentsCache = {};
+const failedAgentChecks = new Set();
 const agentRequest = new Map();
 const agentsLoading = new Map();
 let agentRequestId = 0;
@@ -1830,6 +1855,7 @@ function mergeAgentStatus(info, id) {
   for (const [agent, status] of Object.entries(info)) {
     if ((agentRequest.get(agent) ?? 0) > id) continue;
     agentRequest.set(agent, id);
+    failedAgentChecks.delete(agent);
     agentsCache[agent] = status;
   }
   settingsNav?.draw();
@@ -1859,7 +1885,13 @@ function loadAgent(agent, refresh = false) {
   const pending = api('GET', `/api/agents?agent=${agent}${refresh ? '&refresh=1' : ''}`).then((info) => {
     mergeAgentStatus(info, id);
     return info[agent];
-  }).catch(() => null).finally(() => {
+  }).catch(() => {
+    if ((agentRequest.get(agent) ?? 0) <= id) {
+      failedAgentChecks.add(agent);
+      settingsNav?.draw();
+    }
+    return null;
+  }).finally(() => {
     if (agentsLoading.get(agent) === pending) agentsLoading.delete(agent);
   });
   agentsLoading.set(agent, pending);
@@ -1946,9 +1978,11 @@ async function renderNewProject() {
     scheduleHtml: scheduleEditorHtml(null, 'Europe/Istanbul'),
   });
   state.editing = false;
-  wireScheduleEditor($('#schedule-box'));
   const form = $('#new-form');
+  const revealOptions = wireProjectOptions(form);
+  wireScheduleEditor($('#schedule-box'), revealOptions);
   const msg = $('#folder-msg');
+  const checkFolder = () => checkFolderField(form.folder, msg, revealOptions);
   let folderTouched = false;
   let agentsInfo = null;
   let optionsAgent = null;
@@ -1960,6 +1994,8 @@ async function renderNewProject() {
 
   const showAgentOptions = (choice) => {
     const agent = $('[name=agent]:checked', form)?.value;
+    const other = $('.new-project-other-agents', form);
+    if ($('input:checked', other)) other.open = true;
     $$('.new-project-agent', form).forEach((card) => card.classList.toggle('selected', $('input', card).checked));
     const budget = $('[data-new-project-budget]', form);
     budget.hidden = !agent || isSubscription(agent);
@@ -1972,7 +2008,9 @@ async function renderNewProject() {
     if (!choice && agent === 'openrouter' && $('[data-openrouter-model]', options)) return;
     options.innerHTML = agent ? agentOptionsHtml(agent, agentsInfo, choice, Boolean(choice?.effort)) : '';
     wireCodexEffort(options, agentsInfo);
-    wireOpenRouterModel(options);
+    wireOpenRouterModel(options).then(() => {
+      if ($('.field-msg.bad', options)) revealOptions();
+    });
   };
   const picker = wireLevelPicker(form, parseTaskLevels(state.settings?.task_levels), {
     getInfo: () => agentsInfo,
@@ -1986,13 +2024,16 @@ async function renderNewProject() {
     if (picker.selected()) picker.apply();
     else showAgentOptions();
   });
+  Promise.all([checkingAgents, loadRecentAgents()]).then(([, recent]) => {
+    if (!stale()) groupProjectAgents(form, state.settings, agentsInfo, recent);
+  });
 
   const suggest = async () => {
     if (folderTouched || !form.folder) return;
     const r = await api('GET', `/api/suggest-folder?name=${encodeURIComponent(form.name.value.trim() || 'My project')}`).catch(() => null);
     if (r?.folder && !folderTouched) {
       form.folder.value = r.folder;
-      checkFolderField(form.folder, msg);
+      checkFolder();
     }
   };
   let suggestTimer = null;
@@ -2002,11 +2043,11 @@ async function renderNewProject() {
   });
   // The web version has no folder field: the app gives every project a folder of its own.
   form.folder?.addEventListener('input', () => (folderTouched = true));
-  form.folder?.addEventListener('change', () => checkFolderField(form.folder, msg));
+  form.folder?.addEventListener('change', checkFolder);
   $('#browse-folder')?.addEventListener('click', (e) =>
     browseFolder(form.folder, e.currentTarget, () => {
       folderTouched = true;
-      checkFolderField(form.folder, msg);
+      checkFolder();
     })
   );
   $('#use-template').addEventListener('click', () => {
@@ -2023,7 +2064,10 @@ async function renderNewProject() {
     const agent = $('[name=agent]:checked', form)?.value;
     if (!agent) return toast('Choose an agent.', 'error');
     if (form.brief.value.trim().length < 15) return toast('Describe what should be built (a few sentences are enough)', 'error');
-    if (form.folder && !(await checkFolderField(form.folder, msg))) return toast('Please fix the folder first', 'error');
+    if (form.folder && !(await checkFolder())) {
+      form.folder.focus();
+      return toast('Please fix the folder first', 'error');
+    }
     const { schedule, timezone } = readSchedule($('#schedule-box'));
     const submit = $('button[type=submit]', form);
     submit.disabled = true;
@@ -2049,6 +2093,7 @@ async function renderNewProject() {
       })
     );
     submit.disabled = false;
+    if (!p) revealOptions();
     if (p) {
       toast('Project created. Tell the agent what to do first, or wait for the schedule.');
       await refreshSidebar().catch(() => {});
@@ -2805,6 +2850,7 @@ async function renderSettings(route, focus) {
     else $('h1', root).focus({ preventScroll: true });
   }
   wireSettingsPage(root, page, context);
+  settingsNav.watchErrors(root, page);
   if (page === 'claude') refreshModels(root);
 }
 
@@ -3074,10 +3120,10 @@ panelPhone.addEventListener('change', () => {
 });
 
 $('#side-account').addEventListener('click', (e) => {
-  const items = [
-    { label: 'Settings', icon: 'settings', run: () => { location.hash = '#/settings'; } },
-    ...(settingsAvailable(SETTINGS_PAGES.help, state) ? [{ label: 'Help', icon: 'help', run: () => { location.hash = '#/settings/help'; } }] : []),
-  ];
+  const items = [];
+  if (settingsAvailable(SETTINGS_PAGES.help, state)) {
+    items.push({ label: 'Help', icon: 'help', run: () => { location.hash = '#/settings/help'; } });
+  }
   if (state.serverMode) items.push({ label: 'Sign out', icon: 'sign-out', run: async () => {
     // Removes the unsent messages this browser keeps around ending the sign-in; its other tabs start again (js/drafts.js).
     await signOutClearingDrafts(() => fetch('/api/logout', { method: 'POST' }));
