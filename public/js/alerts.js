@@ -45,8 +45,18 @@ export function wireAlerts(root) {
   const status = $('#alert-status', root);
   const supported = window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   let key;
+  let hasDevices = false;
+  let canEmail = false;
+  let testing = false;
+  function updateTest() {
+    const email = $('#alert-email', root);
+    test.disabled = testing || !(hasDevices || (canEmail && email?.checked && !email.disabled));
+  }
   function show(data) {
+    const initial = !key;
     key = data.publicKey;
+    canEmail = data.canEmail;
+    hasDevices = Boolean(data.devices.length);
     enable.disabled = !supported;
     status.textContent = !supported ? 'Open the app over HTTPS in a browser that supports notifications.'
       : data.devices.length ? 'Devices receiving alerts' : 'No devices yet.';
@@ -54,14 +64,17 @@ export function wireAlerts(root) {
       name: d.label, description: 'Added ' + fmtTime(d.added),
       control: '<button type="button" data-remove="' + d.id + '" aria-label="Remove ' + esc(d.label) + '">Remove</button>',
     })).join('');
-    for (const input of $$('[data-alert]', root)) {
-      const option = input.dataset.alert;
-      input.checked = data.options[option];
-      input.disabled = option === 'email' && !data.canEmail && !input.checked;
+    if (initial) {
+      for (const input of $$('[data-alert]', root)) {
+        const option = input.dataset.alert;
+        input.checked = data.options[option];
+        input.disabled = option === 'email' && !data.canEmail && !input.checked;
+      }
     }
     const note = $('#alert-mail-note', root);
-    if (note) note.textContent = data.canEmail ? '' : 'Requires an account address and email turned on under Sign-in and email.';
-    test.disabled = !(data.devices.length || (data.options.email && data.canEmail));
+    if (note) note.textContent = data.canEmail ? '' :
+      'Requires email turned on under Sign-in and email. Confirm your address with an emailed sign-in link. The main Owner can use Confirm my email under Sign-in and email.';
+    updateTest();
   }
 
   api('GET', base).then(show).catch(error => { status.textContent = error.message; });
@@ -85,25 +98,35 @@ export function wireAlerts(root) {
   };
   for (const input of $$('[data-alert]', root)) {
     input.onchange = async () => {
+      const option = input.dataset.alert;
       input.disabled = true;
+      updateTest();
       try {
-        show(await api('PUT', base, { [input.dataset.alert]: input.checked }));
+        // Independent switches can finish saving out of order. Only apply the
+        // response to the switch this request changed.
+        const data = await api('PUT', base, { [option]: input.checked });
+        if (option === 'email') canEmail = data.canEmail;
+        input.checked = data.options[option];
+        input.disabled = option === 'email' && !data.canEmail && !input.checked;
       } catch (error) {
         input.checked = !input.checked;
         input.disabled = false;
         toast(error.message, 'error');
       }
-      input.focus();
+      updateTest();
+      if (document.activeElement === document.body && root.isConnected) input.focus();
     };
   }
   test.onclick = async () => {
-    test.disabled = true;
+    testing = true;
+    updateTest();
     try {
       const { sent, total } = await api('POST', base + '/test');
       toast(sent === total ? 'Test alert sent.' : 'Test alert sent to ' + sent + ' of ' + total + ' destinations.');
     } catch (error) { toast(error.message, 'error'); }
     finally {
-      test.disabled = false;
+      testing = false;
+      updateTest();
       api('GET', base).then(show).catch(() => {});
     }
   };

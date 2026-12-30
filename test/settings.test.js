@@ -722,3 +722,15 @@ test('Settings remembers explicit More changes and leaves the preference alone o
   restored.toggle();
   assert.equal(visit('general').open, false);
 });
+
+test('Alerts is visible without opening More for every eligible user', t => {
+  globalThis.document = { activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  for (const flags of [desktop, owner, member, { ...web, guest: true }]) {
+    const links = { contains: () => false };
+    const sidebar = { querySelector: key => ({ '#settings-links': links, '#settings-search': { value: '' } })[key] };
+    settingsNavigation(sidebar, { getContext: () => ({ route: { page: 'general' }, flags }) }).draw();
+    assert.equal(links.innerHTML.split('<details')[0].includes('#/settings/alerts'), !flags.guest);
+    assert.equal(searchSettings('alerts', flags)[0]?.page, flags.guest ? undefined : 'alerts');
+  }
+});

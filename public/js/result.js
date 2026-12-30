@@ -33,6 +33,6 @@ export function resultActions(run, { writable, guest, project, conversationId, b
     project.conversation_id === conversationId && run.conversation_id === conversationId;
   return {
     undo: allowed && Boolean(run.restore_available) && (run.changed_count > 0 || run.status !== 'success'),
-    resume: allowed && !project.run_blocked_reason && Boolean(run.changed_count || run.test_outcome),
+    resume: allowed && !project.queued?.length && !project.run_blocked_reason && Boolean(run.changed_count || run.test_outcome),
   };
 }

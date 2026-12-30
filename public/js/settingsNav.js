@@ -30,7 +30,7 @@ export function agentReadiness(agent, settings, agents, availability) {
 }
 
 const MORE_KEY = 'runner.settings.more';
-const everyday = new Set(['general', 'limits', 'task-levels', 'account']);
+const everyday = new Set(['general', 'limits', 'task-levels', 'account', 'alerts']);
 
 function groupedLinks(item, { flags, agents, settings }, errors) {
   const otherAgents = moreAgentIds(settings, agents, flags.recentAgents);

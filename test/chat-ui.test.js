@@ -297,6 +297,7 @@ test('result actions follow the current writable chat, idle project and availabl
   const options = { writable: true, guest: false, project: { conversation_id: 7 }, conversationId: 7, busy: false };
   const neither = { undo: false, resume: false };
   assert.deepEqual(resultActions(run, options), { undo: true, resume: true });
+  assert.deepEqual(resultActions(run, { ...options, project: { conversation_id: 7, queued: [{}] } }), { undo: true, resume: false });
   assert.deepEqual(resultActions({ ...run, restore_available: false }, options), { undo: false, resume: true });
   assert.deepEqual(resultActions({ ...run, status: 'running' }, options), neither);
   assert.deepEqual(resultActions({ ...run, changed_count: 0 }, options), neither);

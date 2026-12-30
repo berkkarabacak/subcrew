@@ -15,12 +15,12 @@ export const defaults = {
 };
 
 export function recipient(id) {
-  const user = SERVER_MODE ? db.prepare('SELECT role, email FROM users WHERE id = ?').get(id)
+  const user = SERVER_MODE ? db.prepare('SELECT role, email, email_proven_at FROM users WHERE id = ?').get(id)
     : id === 0 && { role: 'owner' };
   if (!user) return null;
   const row = db.prepare('SELECT options FROM alert_preferences WHERE user_id = ?').get(id);
   const options = { ...defaults, ...JSON.parse(row?.options ?? '{}') };
-  const email = validMailAddress(user.email) && mailOn() ? user.email : null;
+  const email = user.email_proven_at && validMailAddress(user.email) && mailOn() ? user.email : null;
   const devices = db.prepare(`SELECT d.* FROM alert_devices d LEFT JOIN sessions s ON d.session = s.token_hash
     WHERE d.user_id = ? AND (d.session IS NULL OR s.expires_at > ?)`).all(id, now());
   return { id, owner: user.role === 'owner', options, email, devices };
@@ -42,12 +42,19 @@ function wants(person, kind, run) {
 function enqueue(event, kind, { run = null, agent = null } = {}) {
   for (const p of subscribers()) {
     if (!wants(p, kind, run)) continue;
-    // The same outage can end a run and be seen by the next minute's status check.
+    // Pair the periodic check and the run in either order. Prefer the link to
+    // the actual chat if the matching status alert hasn't gone out yet.
     if (kind === 'agent' && db.prepare(`SELECT 1 FROM alert_queue q JOIN runs r ON r.id = q.run_id
-      WHERE q.user_id = ? AND q.created > ? AND r.agent = ? AND
-        CASE WHEN ? THEN r.end_reason = 'auth' ELSE r.end_reason IN ('usage_limit','credit','refused','budget') END`)
+      WHERE q.user_id = ? AND q.created > ? AND q.agent = ? AND
+        CASE WHEN ? THEN r.end_reason = 'auth' ELSE r.end_reason IN ('usage_limit','credit','refused') END`)
       .get(p.id, Date.now() - 120000, agent, Number(event.startsWith('auth-')))) continue;
-    if (run && agentReason(run)) db.prepare("DELETE FROM alert_queue WHERE user_id = ? AND sent = 0 AND kind = 'agent' AND agent = ?").run(p.id, run.agent);
+    if (run && agentReason(run)) {
+      const match = [p.id, run.agent, run.end_reason === 'auth' ? 'auth-%' : 'usage-%'];
+      const check = "user_id = ? AND kind = 'agent' AND agent = ? AND event LIKE ?";
+      if (db.prepare(`SELECT 1 FROM alert_queue WHERE ${check} AND created > ? AND (sent OR attempts > 0)`)
+        .get(...match, Date.now() - 120000)) continue;
+      db.prepare(`DELETE FROM alert_queue WHERE ${check} AND sent = 0`).run(...match);
+    }
     db.prepare(`INSERT OR IGNORE INTO alert_queue(user_id, event, kind, run_id, agent, created)
       VALUES (?, ?, ?, ?, ?, ?)`).run(p.id, event, kind, run?.id ?? null, agent, Date.now());
   }
@@ -57,7 +64,8 @@ export function queueRun(id) {
   const run = readRun.get(id);
   if (!run || !['failed', 'limit_reached', 'success'].includes(run.status)) return;
   const chat = run.trigger === 'chat' && ['web', 'computer'].includes(run.started_by_kind);
-  enqueue('run-' + id, run.status === 'success' ? (chat ? 'finished' : 'automatic') : 'failed', { run });
+  enqueue('run-' + id, run.status === 'success' ? (chat ? 'finished' : 'automatic') : 'failed',
+    { run, agent: agentReason(run) ? run.agent : null });
 }
 
 export function queueRelease(kind, key) {
@@ -70,7 +78,12 @@ export function noteOutage(agent, reason) {
   const previous = db.prepare('SELECT reason FROM alert_outages WHERE agent = ?').get(agent)?.reason;
   if (previous === reason) return;
   transaction(() => {
-    if (!reason) return db.prepare('DELETE FROM alert_outages WHERE agent = ?').run(agent);
+    if (!reason) {
+      db.prepare("DELETE FROM alert_queue WHERE kind = 'agent' AND sent = 0 AND agent = ?").run(agent);
+      // Old events still deduplicate by ID, but must not suppress a new outage.
+      db.prepare('UPDATE alert_queue SET agent = NULL WHERE agent = ?').run(agent);
+      return db.prepare('DELETE FROM alert_outages WHERE agent = ?').run(agent);
+    }
     db.prepare('INSERT OR REPLACE INTO alert_outages VALUES (?, ?)').run(agent, reason);
     enqueue(reason + '-' + randomUUID(), 'agent', { agent });
   });
@@ -102,7 +115,7 @@ function message(item, run) {
   return { title: 'Subcrew', body: item.kind === 'update' ? 'An agent program update failed.' : 'A server release failed.', href: '#/' };
 }
 
-export async function deliver(person, payload, { push = sendPush, mail = sendAppMail } = {}) {
+export async function deliver(person, payload, { push = sendPush, mail = sendAppMail, onFailure } = {}) {
   const sends = person.devices.map(async device => {
     const code = await push({ endpoint: device.endpoint, keys: JSON.parse(device.keys) }, payload);
     if (code === 404 || code === 410) db.prepare('DELETE FROM alert_devices WHERE id = ?').run(device.id);
@@ -113,34 +126,62 @@ export async function deliver(person, payload, { push = sendPush, mail = sendApp
       text: payload.title + '\n' + payload.body + '\n\n' + webOrigin() + '/' + payload.href }).then(() => true));
   }
   const results = await Promise.allSettled(sends);
+  // Email is the only destination after the devices. Store only local IDs.
+  results.forEach((result, index) => {
+    if (!result.value) onFailure?.(person.devices[index]?.id ?? 'email');
+  });
   return results.filter(r => r.value === true).length;
 }
 
-// Claim each event once, before network I/O. Bundle nearby events for the same
-// chat so the notification always opens the right conversation. Problems win.
+// Each chat gets its own grouping window. Claim due groups before network
+// I/O. A crash leaves a short lease, so a restart can finish pending work.
 export async function flushAlerts(send = deliver, at = Date.now()) {
-  const rows = db.prepare('SELECT * FROM alert_queue WHERE sent = 0 ORDER BY created').all();
+  const rows = db.prepare('SELECT * FROM alert_queue WHERE sent = 0 AND retry_at <= ? ORDER BY created').all(at);
   if (!rows.length || rows[0].created > at - 12000) return;
   const groups = new Map();
+  const discard = [];
   for (const item of rows) {
     const person = recipient(item.user_id);
     const run = item.run_id && readRun.get(item.run_id);
-    if (!person || !wants(person, item.kind, run)) continue;
+    if (person && item.retry_targets) {
+      const targets = JSON.parse(item.retry_targets);
+      person.devices = person.devices.filter(device => targets.includes(device.id));
+      if (!targets.includes('email')) person.email = null;
+    }
+    if (!person || !wants(person, item.kind, run) || (!person.devices.length && !(person.email && person.options.email))) {
+      discard.push(item);
+      continue;
+    }
     const payload = message(item, run);
-    const key = person.id + ':' + payload.href + (run ? '' : item.kind);
-    const group = groups.get(key) ?? { person, payload, count: 0 };
+    const key = person.id + ':' + payload.href + (run ? '' : item.kind) + ':' + (item.retry_targets ?? '');
+    const group = groups.get(key) ?? { person, payload, items: [] };
     if (item.kind === 'failed') group.payload = payload;
-    group.count++;
+    group.items.push(item);
     groups.set(key, group);
   }
+  const due = [...groups.values()].filter(group => group.items[0].created <= at - 12000);
+  const mark = db.prepare('UPDATE alert_queue SET sent = 1 WHERE user_id = ? AND event = ?');
+  const claim = db.prepare('UPDATE alert_queue SET attempts = attempts + 1, retry_at = ? WHERE user_id = ? AND event = ?');
   transaction(() => {
-    const mark = db.prepare('UPDATE alert_queue SET sent = 1 WHERE user_id = ? AND event = ?');
-    for (const item of rows) mark.run(item.user_id, item.event);
+    for (const item of discard) mark.run(item.user_id, item.event);
+    for (const { items } of due) {
+      for (const item of items) claim.run(at + 120000, item.user_id, item.event);
+    }
     db.prepare('DELETE FROM alert_queue WHERE sent = 1 AND created < ?').run(at - 30 * 86400000);
   });
-  await Promise.all([...groups.values()].map(async ({ person, payload, count }) => {
-    if (count > 1) payload.body += ' And ' + (count - 1) + ' more.';
-    const sent = await send(person, payload);
-    if (!sent && (person.devices.length || (person.email && person.options.email))) console.warn('No alert destination accepted the message.');
+  const retry = db.prepare('UPDATE alert_queue SET retry_targets = ? WHERE user_id = ? AND event = ?');
+  await Promise.all(due.map(async ({ person, payload, items }) => {
+    if (items.length > 1) payload.body += ' And ' + (items.length - 1) + ' more.';
+    let sent = 0;
+    const failed = [];
+    try { sent = await send(person, payload, { onFailure: id => failed.push(id) }); } catch { /* never log provider errors or endpoints */ }
+    if (!sent) console.warn('No alert destination accepted the message.');
+    // Retry twice, excluding destinations that already accepted the message.
+    transaction(() => {
+      for (const item of items) {
+        if (item.attempts >= 2 || (sent && !failed.length)) mark.run(item.user_id, item.event);
+        else if (failed.length) retry.run(JSON.stringify(failed), item.user_id, item.event);
+      }
+    });
   }));
 }

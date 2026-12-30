@@ -539,7 +539,7 @@ function waitForAgent(project, waiting, { message, newConversation, queueId, att
  * `onlyAgent` (keep going): start only on this agent. When another agent would do the session now, nothing starts and
  * no row is written: { status: 'agent_changed', agent, note }.
  */
-export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, attribution, restart = null, onlyAgent = null } = {}) {
+export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, attribution, restart = null, onlyAgent = null, expectedConversationId = null } = {}) {
   requireRunningApp();
   projectId = Number(projectId);
   let project = getProject(projectId);
@@ -548,7 +548,12 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   if (reason) throw new Error(reason);
   const by = attributionFields(attribution === undefined ? defaultAttribution(trigger) : attribution);
 
+  const refuseContinue = () => {
+    throw Object.assign(new Error('Cannot continue this chat now. Check the queue and the latest session, then send a message.'), { status: 409 });
+  };
+  if (expectedConversationId != null && queuedMessages(projectId).length) refuseContinue();
   const paused = () => {
+    if (expectedConversationId != null) refuseContinue();
     if (message && queueId == null && !restart) return { queued: true, item: queueMessage(projectId, message, { newConversation, attribution }) };
     return waitingResult({ agent: project.agent, reason: 'update', text: 'Paused for an update.' });
   };
@@ -564,6 +569,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     console.log(redact(`Project "${project.name}": ${note}`));
     return { status: 'agent_changed', agent: plan.agent, note };
   }
+  if (plan.waiting && expectedConversationId != null) refuseContinue();
   if (plan.waiting) return waitForAgent(project, plan.waiting, { message, newConversation, queueId, attribution: attribution === undefined ? defaultAttribution(trigger) : attribution, restart });
   let agentChanged = null;
   if (plan.swap !== 'none') {
@@ -614,6 +620,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     const res = insertRun.run(projectId, trigger, now(), 'running', null, null, project.agent, effectiveLimits(project).model, by.started_by_kind, by.started_by, by.started_by_id);
     const runId = Number(res.lastInsertRowid);
     const conversationId = restart?.conversationId ?? pickConversation(project, runId, freshReason, newConversation, Boolean(message), Boolean(agentChanged));
+    if (expectedConversationId != null && conversationId !== expectedConversationId) refuseContinue();
     db.prepare(`UPDATE runs SET conversation_id = ?, user_message = ?, restart_from = ?, restart_seq = ?, restart_count = ?
       WHERE id = ?`).run(conversationId, restart ? null : message, restart?.runId ?? null, restart?.seq ?? null, restart?.count ?? 0, runId);
     if (project.conversation_id !== conversationId) setProjectFields(projectId, { conversation_id: conversationId });

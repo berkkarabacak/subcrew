@@ -582,7 +582,7 @@ function renderTurnEnd(turn) {
     shown.continuing = true;
     refreshActions();
     try {
-      await sendChat('continue', { expected_conversation_id: shown.conversationId });
+      await sendChat('continue', resultContext());
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -592,8 +592,16 @@ function renderTurnEnd(turn) {
   });
 }
 
+function resultContext() {
+  return {
+    expected_conversation_id: view.conversationId,
+    expected_last_run_id: Math.max(...view.turns.keys()),
+    expected_folder: view.project.folder,
+  };
+}
+
 function refreshActions() {
-  const busy = Boolean(view.continuing || view.project.active_run_id || activeTurn());
+  const busy = Boolean(view.continuing || view.restoring || view.project.active_run_id || activeTurn());
   for (const turn of view.turns.values()) {
     if (turn.run.status === 'running') continue;
     const { undo, resume } = resultActions(turn.run, { ...view, guest: state.guest, busy });
@@ -605,13 +613,19 @@ function refreshActions() {
 }
 
 async function restoreBefore(run) {
+  const shown = view;
+  const expected = resultContext();
   const ok = await confirmModal(
     'Restore the project folder?',
     `The folder <b>${esc(view.project.folder)}</b> will be put back exactly as it was before this session started. All changes made since then (by this session, later sessions or yourself) will be lost. The project's memory is not changed.`,
     'Restore folder'
   );
-  if (!ok) return;
-  const r = await attempt(() => api('POST', `/api/runs/${run.id}/restore`));
+  if (!ok || view !== shown || shown.restoring) return;
+  shown.restoring = true;
+  refreshActions();
+  const r = await attempt(() => api('POST', `/api/runs/${run.id}/restore`, expected));
+  shown.restoring = false;
+  if (view === shown) refreshActions();
   if (!r) return;
   if (r.problems?.length) toast(`Folder restored, but ${r.problems.length} file(s) are open in another program and could not be replaced: ${r.problems.slice(0, 3).join(', ')}`, 'error');
   else if (r.github?.error) toast(`Folder restored. Not saved to GitHub: ${r.github.error}`, 'error');
@@ -881,7 +895,7 @@ export function saveDraft(key, text) {
   }
 }
 
-// Continue uses the ordinary chat route and queue, leaving any unsent draft alone.
+// Continue uses the ordinary chat route, leaving any unsent draft alone.
 async function sendChat(message, options, onSent) {
   const shown = view;
   const { projectId, conversationId: conversation } = shown;

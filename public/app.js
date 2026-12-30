@@ -1693,7 +1693,7 @@ async function refreshProjectHeader() {
   if (state.route !== r) return;
   state.project = p;
   renderProjectHeader();
-  chatProjectUpdated(state.project);
+  whenChatReady(chatProjectUpdated, state.project);
   refreshSidebarSoon();
 }
 
@@ -2856,6 +2856,16 @@ async function renderSettings(route, focus) {
 
 // ---------------- live updates ----------------
 
+// The first conversation response may be older than events received while it
+// loads. Apply those to this chat as soon as its turns exist, unless we left.
+function whenChatReady(handle, data) {
+  const chat = activeChat;
+  if (!chat || (data.projectId != null && data.projectId !== state.project?.id)) return;
+  chat.ready.then(() => {
+    if (activeChat === chat) handle(data);
+  });
+}
+
 let refreshTimer = null;
 function refreshCurrent() {
   clearTimeout(refreshTimer);
@@ -2873,7 +2883,7 @@ function refreshCurrent() {
         if (state.route !== r) return;
         state.project = p;
         renderProjectHeader();
-        chatProjectUpdated(state.project);
+        whenChatReady(chatProjectUpdated, state.project);
         const content = r.panel ? panelContent : $('#tab-content', view);
         const tab = currentProjectTab(r);
         // feat/idle-projects: the Setup tab's keep going follows the app, also while other fields are being edited.
@@ -2980,16 +2990,16 @@ function connectOwnEvents() {
 
 function onServerEvent(ev) {
   if (ev.type === 'log') {
-    chatOnLog(ev.data);
+    whenChatReady(chatOnLog, ev.data);
     const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
     if (log && Number(log.lastElementChild?.dataset.seq ?? 0) < ev.data.seq) {
       log.insertAdjacentHTML('beforeend', runLogLineHtml(ev.data));
       $('[data-no-log]', log.parentElement)?.remove();
     }
   } else if (ev.type === 'step') {
-    chatOnStep(ev.data); // feat/activity-log
+    whenChatReady(chatOnStep, ev.data); // feat/activity-log
   } else if (ev.type === 'run-updated') {
-    chatOnRunUpdated(ev.data);
+    whenChatReady(chatOnRunUpdated, ev.data);
     const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
     if (log) $('[data-run-status]', log.parentElement).innerHTML = statusChip(ev.data.status);
     // feat/agent-credits: a finished session changes what its agent has left.
@@ -2997,7 +3007,7 @@ function onServerEvent(ev) {
     refreshCurrent();
   } else if (['projects-changed', 'budget-paused', 'chat-queued', 'project-idle'].includes(ev.type)) {
     // feat/idle-projects: 'project-idle': a project has nothing left to do (the sidebar shows it).
-    if (ev.type === 'chat-queued') chatOnQueue(ev.data);
+    if (ev.type === 'chat-queued') whenChatReady(chatOnQueue, ev.data);
     refreshCurrent();
   } else if (ev.type === 'agents-changed') {
     // feat/agent-stand-in: an agent ran out or came back; check the agents again and redraw.

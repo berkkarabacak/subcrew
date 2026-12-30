@@ -92,7 +92,8 @@ async function startServer(name, extraEnv = {}) {
 function call(server, method, urlPath, { json, raw } = {}) {
   const data = json !== undefined ? Buffer.from(JSON.stringify(json)) : raw ?? null;
   const headers = { Host: server.web ? PUBLIC : '127.0.0.1' };
-  if (server.web) Object.assign(headers, { 'X-Forwarded-Proto': 'https', Origin: ORIGIN, ...(server.cookie ? { Cookie: server.cookie } : {}) });
+  if (server.web) Object.assign(headers, { 'X-Forwarded-Proto': 'https', Origin: ORIGIN });
+  if (server.cookie) headers.Cookie = server.cookie;
   if (data) Object.assign(headers, { 'Content-Type': json !== undefined ? 'application/json' : 'application/octet-stream', 'Content-Length': data.length });
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port: server.port, method, path: urlPath, headers }, (res) => {
@@ -321,6 +322,8 @@ after(async () => {
 });
 
 test('a backup holds the settings and every project with its memory, and never a secret', async () => {
+  source.cookie = (await call(source, 'GET', '/')).headers['set-cookie'][0].split(';')[0];
+  await ok(source, 'PUT', '/api/alerts', { json: { finished: false } });
   const info = await ok(source, 'GET', '/api/backup/info?files=1');
   assert.equal(info.projects, 4);
   assert.equal(info.file_count, 4, 'node_modules is left out, .git stays');
@@ -342,7 +345,7 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.equal(manifest.includes_files, false);
   assert.ok(manifest.app_version && manifest.created_at);
   const secretNames = manifest.left_out.secrets.map((s) => s.name);
-  for (const name of ['api_key', 'access_password_hash', 'access_tokens', 'kimi_login', 'codex_login', 'antigravity_login']) assert.ok(secretNames.includes(name), name);
+  for (const name of ['api_key', 'vapid_key', 'alert_devices', 'access_password_hash', 'access_tokens', 'kimi_login', 'codex_login', 'antigravity_login']) assert.ok(secretNames.includes(name), name);
   assert.ok(!secretNames.includes('gemini_login'));
   assert.ok(manifest.left_out.not_included.some((t) => /Run history and conversations/.test(t)));
   assert.ok(manifest.left_out.not_included.some((t) => /logins of ChatGPT .*, Kimi and Antigravity/.test(t)));
@@ -389,7 +392,12 @@ test('a backup holds the settings and every project with its memory, and never a
 });
 
 test('a restore keeps free numbers, skips names that are here and switches every schedule off', async () => {
+  target.cookie = (await call(target, 'GET', '/')).headers['set-cookie'][0].split(';')[0];
+  const localAlerts = await ok(target, 'PUT', '/api/alerts', { json: { failed: false } });
   const report = await ok(target, 'POST', '/api/backup/import', { raw: backups.plain });
+  const restoredAlerts = await ok(target, 'GET', '/api/alerts');
+  assert.deepEqual(restoredAlerts.options, localAlerts.options, 'each installation keeps its alert preferences');
+  assert.ok(restoredAlerts.publicKey === localAlerts.publicKey, 'a restore keeps the destination signing key');
   assert.equal(report.from.made_by, 'desktop');
   assert.deepEqual(report.imported.map((p) => [p.name, p.old_id, p.id]), [['Shop', 3, 3], ['Family site', 1, 4], ['Notes', 2, 5]]);
   const [shop, family, notes] = report.imported;

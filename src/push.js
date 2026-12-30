@@ -7,7 +7,13 @@ import { webOrigin } from './webAddress.js';
 
 function vapid() {
   if (!getSetting('vapid_key')) setSetting('vapid_key', JSON.stringify(generateVAPIDKeys()));
-  return JSON.parse(getSetting('vapid_key'));
+  try {
+    const { publicKey, privateKey } = JSON.parse(getSetting('vapid_key'));
+    if (/^[\w-]{87}$/.test(publicKey) && /^[\w-]{43}$/.test(privateKey)) return { publicKey, privateKey };
+  } catch {
+    // JSON parser errors can quote the signing file.
+  }
+  throw new Error('The Web Push signing key could not be read.');
 }
 
 export const pushPublicKey = () => vapid().publicKey;

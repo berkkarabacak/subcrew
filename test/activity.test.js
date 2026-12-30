@@ -746,3 +746,30 @@ test('the server records app_start, app_gap and app_stop, and closes a step a cr
   assert.deepEqual(JSON.parse(events[1].detail), { from: oldBeat });
   assert.deepEqual(JSON.parse(events[2].detail), { last_beat: oldBeat });
 });
+
+test('result cards do not turn incomplete logs, dry runs or empty test runs into passes', () => {
+  const cmd = { type: 'tool', seq: 4, content: '$ npm test' };
+  const output = content => ({ type: 'tool_result', seq: 5, content });
+  const step = { kind: 'command', status: 'ok', log_seq: 4, result_seq: 5, is_test: true };
+  for (const content of ['Starting tests…', '0 passed', 'No tests found', '# pass 1\n… [500 more characters]']) {
+    assert.equal(activity.testOutcome([], [cmd, output(content)]), null, content);
+  }
+  for (const content of ['$ cargo test --no-run', '$ pytest --co', '$ npm run test --if-present', '$ npm test --dry-run=true']) {
+    assert.equal(activity.testOutcome([step], [{ ...cmd, content }]), null, content);
+  }
+  assert.equal(activity.testOutcome([step], []), null, 'the timing flag also matches pipelines');
+  assert.equal(activity.testOutcome([step], [cmd, output('# pass 0\n# fail 0')]), null);
+  assert.equal(activity.testOutcome([step], [cmd, output('Tests: 1 failed, 2 passed')]), 'failed');
+  assert.equal(activity.testOutcome([], [cmd, output('Tests run: 3, Failures: 1, Errors: 0')]), 'failed');
+  assert.equal(activity.testOutcome([], [cmd, output('3 passed in 0.1s')]), 'passed');
+});
+
+test('Node spec summaries distinguish empty, failing and passing test suites', () => {
+  const cmd = { type: 'tool', seq: 1, content: '$ node --test' };
+  const step = { kind: 'command', status: 'ok', log_seq: 1, result_seq: 2 };
+  for (const [passed, failed, expected] of [[0, 0, null], [2, 1, 'failed'], [2, 0, 'passed']]) {
+    const output = { type: 'tool_result', seq: 2, content: `ℹ tests ${passed + failed}\nℹ pass ${passed}\nℹ fail ${failed}` };
+    assert.equal(activity.testOutcome([step], [cmd, output]), expected);
+    assert.equal(activity.testOutcome([], [cmd, output]), expected);
+  }
+});

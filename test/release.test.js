@@ -31,11 +31,19 @@ test('a server releases what passed its tests, once, and keeps its own agent upd
   fs.mkdirSync(at('bin'));
   const program = (name, text) => fs.writeFileSync(at('bin', name), `#!/bin/bash\n${text}`, { mode: 0o755 });
   program('id', 'echo 0\n');
+  // Reporting must not run while holding the release lock, even if a
+  // reporting command gets stuck. Make the sender wait for the lock to open.
+  program('sha256sum', `
+if { true >&8; } 2>/dev/null; then echo inherited >>"$DIR/blocked"; fi
+exec /usr/bin/sha256sum
+`);
   program('docker', `
 echo "$1" >>"$DIR/docker-calls"
 case "$*" in
   info*) echo / ;;
   'exec agent-runner node src/cli.js alert-failure '*)
+    if { true >&8; } 2>/dev/null; then echo inherited >>"$DIR/blocked"; fi
+    flock -w 5 "$STATE/lock" true || echo stalled >>"$DIR/blocked"
     echo "$6" >>"$DIR/reports"
     [ ! -e "$DIR/offline" ] || exit 1 ;;
   *'npm test'*) tar t >"$DIR/files" && grep -qx Dockerfile "$DIR/files" && exit "$TESTS" ;;
@@ -91,6 +99,7 @@ git -C "$APP_DIR" checkout -q -B main "\${!#}"
   assert.match(r.stdout.trim().split('\n').at(-1), /^FAILED: .* not all tests passed/);
   assert.deepEqual(deploys(), [good]);
   waitFor(() => reported('release'));
+  assert.ok(!fs.existsSync(at('blocked')), 'reporting inherited the release lock');
   assert.equal(pending().length, 1, 'app down: keep the report');
   fs.unlinkSync(at('offline'));
   assert.match(run('status').stdout, new RegExp(`${bad.slice(0, 7)} FAILED and is not released`));

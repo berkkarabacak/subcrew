@@ -25,7 +25,7 @@ const { startAlerts } = await import('../src/alertWatcher.js');
 const { db, now } = await import('../src/db.js');
 const { createSession, insertUser, SESSION_COOKIE } = await import('../src/auth.js');
 const { getSetting, setSetting, publicSettings } = await import('../src/settings.js');
-const { pushTarget } = await import('../src/push.js');
+const { pushTarget, checkSubscription, sendPush } = await import('../src/push.js');
 const { recipient, queueRun, noteOutage, queueRelease, flushAlerts, deliver } = await import('../src/alerts.js');
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -149,6 +149,19 @@ test('push rejects local addresses, mixed DNS and alternate schemes and pins a p
   pinned.lookup('push.test', { all: true }, (error, answers) => assert.deepEqual(answers, [good]));
 });
 
+test('push checks DNS again after enrollment and refuses a changed private address before connection', async t => {
+  let address = '8.8.8.8';
+  t.mock.method(dns, 'lookup', async () => [{ address, family: 4 }]);
+  const connect = t.mock.method(https, 'request', () => assert.fail('unexpected connection'));
+  const subscription = await checkSubscription({
+    endpoint: 'https://push.example.test/device',
+    keys: { auth: randomBytes(16).toString('base64url'), p256dh: generateVAPIDKeys().publicKey },
+  });
+  address = '10.0.0.1';
+  await assert.rejects(sendPush(subscription, {}), /Invalid push address/);
+  assert.equal(connect.mock.callCount(), 0);
+});
+
 test('real browser routes, encrypted test push, no exposed subscriptions, removal and session revocation', async t => {
   const api = browser(member);
   assert.equal((await browser(null)()).status, 403);
@@ -192,7 +205,7 @@ test('real browser routes, encrypted test push, no exposed subscriptions, remova
 });
 
 test('email uses the account and app settings, dead devices and deleted people disappear', async () => {
-  const user = insertUser({ name: 'Temporary', role: 'member', email: 'temp@example.test', passwordHash: 'unused' });
+  const user = insertUser({ name: 'Temporary', role: 'member', email: 'temp@example.test', emailProvenAt: now(), passwordHash: 'unused' });
   device(user);
   setSetting('smtp_user', 'app@example.test');
   setSetting('smtp_password', randomBytes(16).toString('hex'));
@@ -237,4 +250,169 @@ test('settings use named switches, iPhone guidance and role-specific controls', 
   return Promise.all([click('#/project/1/chat/42'), click('https://outside.test')]).then(() => {
     assert.deepEqual(opened, ['https://app.example.test/#/project/1/chat/42', 'https://app.example.test/']);
   });
+});
+
+test('a later chat gets its own grouping window even when a release is due', async () => {
+  device(owner);
+  queueRelease('release', 'due');
+  db.exec('UPDATE alert_queue SET created = created - 15000');
+  queueRun(run());
+  const sent = [];
+  await flushAlerts(async (_, payload) => sent.push(payload.href));
+  assert.deepEqual(sent, ['#/']);
+  queueRun(run());
+  const later = await collect();
+  assert.equal(later.length, 1);
+  assert.match(later[0].body, /1 more/);
+});
+
+test('outage deduplication handles either arrival order and keeps unrelated problems', async () => {
+  device(owner);
+  noteOutage('codex', 'usage');
+  assert.equal((await collect()).length, 1);
+  queueRun(run('limit_reached', 'chat', 'web', 'usage_limit'));
+  assert.deepEqual(await collect(), []);
+  noteOutage('codex', 'auth');
+  queueRun(run('limit_reached', 'chat', 'web', 'credit'));
+  assert.ok((await collect()).some(m => m.body.includes('sign-in')));
+});
+
+test('a recovered outage does not send a stale alert and a new outage can alert again', async () => {
+  device(owner);
+  queueRun(run('failed', 'chat', 'web', 'auth'));
+  noteOutage('codex', 'auth');
+  assert.equal((await collect()).length, 1);
+  noteOutage('codex', undefined);
+  noteOutage('codex', 'auth');
+  assert.equal((await collect()).length, 1);
+  noteOutage('kimi', 'auth');
+  noteOutage('kimi', undefined);
+  assert.deepEqual(await collect(), []);
+});
+
+test('temporary delivery failures are retried without resending successful alerts', async t => {
+  people.forEach(device);
+  queueRun(run());
+  t.mock.method(console, 'warn', () => {});
+  const at = Date.now() + 15000;
+  const calls = [];
+  const send = async person => {
+    calls.push(person.id);
+    return person.id === owner.id && calls.length === 1 ? 0 : 1;
+  };
+  await flushAlerts(send, at);
+  await flushAlerts(send, at + 1000);
+  assert.deepEqual(calls, [owner.id, member.id]);
+  await flushAlerts(send, at + 120000);
+  await flushAlerts(send, at + 240000);
+  assert.deepEqual(calls, [owner.id, member.id, owner.id]);
+});
+
+test('a changed, unconfirmed address cannot receive project names', async () => {
+  setSetting('smtp_user', 'app@example.test');
+  setSetting('smtp_password', randomBytes(16).toString('hex'));
+  setSetting('mail_on', true);
+  const api = browser(member);
+  assert.equal((await api('PUT', '', { email: true })).status, 200);
+  const { email, email_proven_at } = db.prepare('SELECT * FROM users WHERE id = ?').get(member.id);
+  try {
+    db.prepare('UPDATE users SET email = ?, email_proven_at = NULL WHERE id = ?').run('typo@example.test', member.id);
+    assert.equal(recipient(member.id).options.email, false);
+    assert.equal((await api('PUT', '', { email: true })).status, 400);
+    assert.equal(recipient(member.id).email, null);
+  } finally {
+    db.prepare('UPDATE users SET email = ?, email_proven_at = ? WHERE id = ?').run(email, email_proven_at, member.id);
+  }
+});
+
+test('a damaged signing file never reaches a browser or error log', async t => {
+  const previous = getSetting('vapid_key');
+  t.after(() => setSetting('vapid_key', previous));
+  const warnings = [];
+  t.mock.method(console, 'error', text => warnings.push(text));
+  setSetting('vapid_key', 'broken-file-content');
+  const response = await browser(member)();
+  assert.ok(!JSON.stringify([response, warnings]).includes('broken-'));
+});
+
+test('script tokens cannot read or change alerts even alongside an owner cookie', async () => {
+  const { createAccessToken } = await import('../src/auth.js');
+  const { token } = createAccessToken('fixture', owner.id);
+  const cookie = SESSION_COOKIE + '=' + createSession({}, { userId: owner.id });
+  for (const method of ['GET', 'PUT']) {
+    for (const Cookie of ['', cookie]) {
+      const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/alerts', {
+        method, headers: { Cookie, Authorization: 'Bearer ' + token },
+      });
+      assert.ok([401, 403].includes(response.status));
+    }
+  }
+});
+
+test('a project overlapping app data cannot export subscriptions through database files', async () => {
+  const { makeBackup } = await import('../src/backup.js');
+  const { DATA_DIR, DB_BACKUP_DIR, backupDatabaseIfDue } = await import('../src/db.js');
+  const { buffer } = await import('node:stream/consumers');
+  device(owner);
+  queueRelease('update', 'sample');
+  backupDatabaseIfDue();
+  for (const dir of [DATA_DIR, DB_BACKUP_DIR]) {
+    db.prepare('UPDATE projects SET folder = ? WHERE id = 1').run(dir);
+    try {
+      const zip = await buffer(makeBackup({ withFiles: true }).outputStream);
+      assert.ok(!zip.includes('app.db') && !zip.includes('vapid.key') && !/app-\d{4}-\d\d-\d\d\.db/.test(zip.toString('latin1')));
+    } finally {
+      db.prepare('UPDATE projects SET folder = ? WHERE id = 1').run(root);
+    }
+  }
+});
+
+test('the deployed signing key path in the handover follows the container data directory', () => {
+  const data = fs.readFileSync('Dockerfile', 'utf8').match(/RUNNER_DATA_DIR=(\S+)/)[1];
+  assert.ok(fs.readFileSync('deploy/HANDOVER.md', 'utf8').includes(data + '/vapid.key'));
+});
+
+test('after a restart, a claimed alert is retried once and a sent alert stays sent', async () => {
+  device(owner);
+  const id = run();
+  queueRun(id);
+  const child = code => execFileSync(process.execPath, ['--input-type=module', '-e',
+    "import { flushAlerts } from './src/alerts.js';" + code], { timeout: 10000 });
+  child('await flushAlerts(() => process.exit(0), Date.now() + 15000)');
+  assert.deepEqual(await collect(), []);
+  const sent = [];
+  await flushAlerts(async (_, payload) => sent.push(payload.href), Date.now() + 150000);
+  assert.deepEqual(sent, ['#/project/1/chat/42']);
+  queueRun(id);
+  child('await flushAlerts(() => process.exit(1), Date.now() + 300000)');
+});
+
+test('a temporary push error on one device retries only that device', async () => {
+  device(owner);
+  db.prepare("INSERT INTO alert_devices(user_id,label,endpoint,keys,added) VALUES (?,?,?,?,?)")
+    .run(owner.id, 'Phone', 'https://notify.example.test/phone', '{}', now());
+  queueRun(run());
+  const attempts = [];
+  const send = (person, payload, options) => deliver(person, payload, {
+    ...options,
+    push: async ({ endpoint }) => {
+      const phone = endpoint.endsWith('/phone');
+      attempts.push(phone ? 'phone' : 'desktop');
+      return phone && attempts.filter(a => a === 'phone').length === 1 ? 503 : 201;
+    },
+  });
+  const at = Date.now() + 15000;
+  await flushAlerts(send, at);
+  assert.deepEqual(attempts.slice().sort(), ['desktop', 'phone']);
+  // A fresh process sees only the failed destination as due.
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { flushAlerts } from './src/alerts.js';
+    await flushAlerts(({ devices }) => {
+      process.exit(devices.length === 1 && devices[0].label === 'Phone' ? 0 : 1);
+    }, ${at + 120000});
+    process.exit(1);
+  `], { timeout: 10000 });
+  await flushAlerts(send, at + 240000);
+  await flushAlerts(send, at + 360000);
+  assert.deepEqual(attempts.slice(2), ['phone']);
 });

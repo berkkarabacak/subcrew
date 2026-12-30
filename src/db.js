@@ -422,6 +422,9 @@ function addColumnIfMissing(table, column, definition) {
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   return true;
 }
+addColumnIfMissing('alert_queue', 'retry_at', 'INTEGER DEFAULT 0');
+addColumnIfMissing('alert_queue', 'attempts', 'INTEGER DEFAULT 0');
+addColumnIfMissing('alert_queue', 'retry_targets', 'TEXT');
 // 'owner', 'member' or 'guest'. user_id is null for guests, desktop sessions and sessions made before accounts.
 addColumnIfMissing('picture_jobs', 'via', 'TEXT');
 addColumnIfMissing('picture_jobs', 'requested', 'TEXT');

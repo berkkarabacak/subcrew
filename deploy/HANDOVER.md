@@ -242,11 +242,11 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 
 ### Alerts
 
-Use **Settings → Alerts** on the HTTPS site. Each person chooses their devices and whether to use their account email. Web Push uses the browser’s push service. It needs no separate service account. Allow outgoing HTTPS to the push services and keep the site’s public address correct for email links. Subcrew uses the existing mail server only while **Sign-in and email** has email turned on.
+Use **Settings → Alerts** on the HTTPS site. Each person chooses their devices and whether to use their confirmed account email. Web Push uses the browser’s push service. It needs no separate service account. Allow outgoing HTTPS to the push services and keep the site’s public address correct for email links. Subcrew uses the existing mail server only while **Sign-in and email** has email turned on.
 
-Keep `/data/vapid.key` private and persistent with the app data. Subcrew creates this signing key when someone first opens Alerts. The database holds subscriptions, preferences and pending alerts. Downloadable backups omit all of these. If the key is lost or the site address changes, remove the old devices and turn them on again. Signing everyone out revokes the devices linked to their sessions.
+Keep `/data/app/vapid.key` private and persistent with the app data. Subcrew creates this signing key when someone first opens Alerts. The database holds subscriptions, preferences and pending alerts. Downloadable backups omit all of these. If the key is lost or the site address changes, remove the old devices and turn them on again. Signing everyone out revokes the devices linked to their sessions.
 
-On failure, `deploy/release.sh` saves an empty `alert-release-*` or `alert-update-*` file under `/var/lib/agent-runner-release`. A background task calls `docker exec agent-runner node src/cli.js alert-failure` with the kind and a fingerprint. It sends no log or commit text. The release keeps its own exit status and never waits for delivery. If the app is down or too old to accept the report, the next timer or manual release retries it even if there is nothing to build. To retry just the reports, run `/opt/agent-runner/deploy/release.sh send-alerts` as root. The file disappears once the app accepts the report. The server groups alerts for about 12 seconds and remembers sent events for 30 days.
+On failure, `deploy/release.sh` saves an empty `alert-release-*` or `alert-update-*` file under `/var/lib/agent-runner-release`. A background task calls `docker exec agent-runner node src/cli.js alert-failure` with the kind and a commit ID, program version or preparation step. It sends no log or commit text. The release keeps its own exit status and never waits for delivery. If the app is down or too old to accept the report, the next timer or manual release retries it even if there is nothing to build. To retry just the reports, run `/opt/agent-runner/deploy/release.sh send-alerts` as root. The file disappears once the app accepts the report. The server groups nearby alerts for about 12 seconds, retries complete delivery failures twice at two-minute intervals and remembers sent events for 30 days.
 
 To check the setup, turn on a device, send a test alert, then close the page while an app chat finishes. Press its notification and check that the same chat opens. For email, check the account address and the mail test in **Sign-in and email**.
 
@@ -267,7 +267,7 @@ Since the end of December 2026 GitHub Actions is not used, so this server tests 
   the result names them.
 - `install` also refreshes `/usr/local/sbin/agent-runner-deploy`: run it again after `deploy/auto-deploy.sh` changed.
 - What failed is not tried again by itself. `status` says so and names the log in `/var/lib/agent-runner-release/failed`.
-- **Not tested here:** Windows, ARM64, HTTPS with `deploy/https.sh`, `shellcheck` and the Flow helper's Chromium test.
+- **Not tested here:** Windows, ARM64, HTTPS with `deploy/https.sh`, `shellcheck` and the Chromium tests for the app and Flow helper.
   Run `npm test` on a Windows computer before merging.
 - **Agent programs:** every 6 hours it takes new versions that are at least 6 hours old, one program at a time, tests
   them the same way and releases them. The server cannot write to GitHub, so such an update is a commit on this server

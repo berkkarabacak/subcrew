@@ -87,14 +87,17 @@ retry_alerts() {
 failure_kind=release
 failure_id=preparation
 finish_run() {
-  local status=$? key
+  local status=$? marker
   if [ "$status" -ne 0 ] && [ "$status" -ne 143 ] && [ -n "$failure_id" ]; then
-    if key="$(printf '%s' "$failure_id" | sha256sum)"; then
-      touch "$STATE/alert-$failure_kind-${key%% *}" || true
-      retry_alerts </dev/null >/dev/null 2>&1 8>&- &
-    fi
+    # Leave a durable marker before systemd stops the unit. No helper process
+    # runs in the foreground or inherits the lock. Never use free-form text.
+    [[ "$failure_id" =~ ^[a-zA-Z0-9._-]{1,128}$ ]] || failure_id=preparation
+    marker="$STATE/alert-$failure_kind-$failure_id"
+    [ -e "$marker" ] || : >"$marker" || true
+    retry_alerts </dev/null >/dev/null 2>&1 8>&- &
   fi
   clean_up
+  return "$status"
 }
 
 # One release at a time. "$1" = wait: after the one that runs now, else leave.
@@ -130,8 +133,8 @@ build() {
   timeout 60m docker build -t "$IMAGE" "$WORK"
 }
 
-# The whole Linux test suite as a normal user, in a folder of its own, with none of the image's settings. Only the
-# test of the Flow helper in a real Chromium is left out: the image has no browser.
+# Run the Linux suite as a normal user in a separate folder with none of the image's settings.
+# The image has no browser, so the optional Chromium tests run in CI.
 # Some tests wait for programs and fail now and then on a busy computer, so files that failed get one second try, one
 # at a time. The result names them.
 run_tests() {

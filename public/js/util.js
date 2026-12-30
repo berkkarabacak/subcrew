@@ -146,19 +146,25 @@ export function modal(html, onMount) {
 
 export function confirmModal(title, message, confirmLabel = 'Confirm', danger = true, cancelLabel = 'Cancel') {
   return new Promise((resolve) => {
-    modal(
-      `<h2>${esc(title)}</h2><p>${message}</p>
-       <div class="row" style="justify-content:flex-end"><button data-close>${esc(cancelLabel)}</button>
-       <button class="${danger ? 'danger' : 'primary'}" id="confirm-yes">${esc(confirmLabel)}</button></div>`,
-      (el, close) => {
-        $('[data-close]', el).addEventListener('click', () => resolve(false));
-        $('.modal-backdrop')?.addEventListener('click', (e) => e.target.classList.contains('modal-backdrop') && resolve(false));
-        $('#confirm-yes', el).addEventListener('click', () => {
-          close();
-          resolve(true);
-        });
-      }
-    );
+    // The browser keeps keyboard focus inside the confirmation, handles
+    // Escape, and returns focus to the control that opened it.
+    const dialog = document.createElement('dialog');
+    dialog.className = 'modal-backdrop';
+    dialog.setAttribute('aria-labelledby', 'confirm-title');
+    dialog.innerHTML = `<div class="modal">
+      <h2 id="confirm-title">${esc(title)}</h2><p>${message}</p>
+      <div class="row" style="justify-content:flex-end"><button data-close autofocus>${esc(cancelLabel)}</button>
+        <button class="${danger ? 'danger' : 'primary'}" id="confirm-yes">${esc(confirmLabel)}</button></div>
+      </div>`;
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'yes');
+    });
+    dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close(); });
+    $('[data-close]', dialog).onclick = () => dialog.close();
+    $('#confirm-yes', dialog).onclick = () => dialog.close('yes');
+    $('#modal-root').append(dialog);
+    dialog.showModal();
   });
 }
 

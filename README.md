@@ -31,7 +31,7 @@ The numbers (sessions, time and cost) are on the **Usage** page.
 
 ## Finding a setting
 
-**Settings** starts with **General**, **Runs and limits**, **Task levels** and, when available, **Your account**. Open **More** for the other pages. This browser remembers whether you left it open. Pages with errors and agents that need you to sign in stay visible.
+**Settings** starts with **General**, **Runs and limits**, **Task levels** and, when available, **Your account** and **Alerts**. Open **More** for the other pages. This browser remembers whether you left it open. Pages with errors and agents that need you to sign in stay visible.
 
 **Search settings** also finds folded pages. Press **Enter** to open the first match or **Escape** to clear the search. You can also use **Tab** to reach **More** or **More agents** and **Space** to open it.
 
@@ -117,7 +117,7 @@ When a session changes files, its result appears at the end of the chat. Open th
 
 **Tests passed** means Subcrew saw a test command succeed. **Tests failed** means at least one failed, even if a later attempt passed. **No tests seen** means Subcrew couldn't match a recognised test command to a result. The agent's words alone never count. Open the steps to check what ran.
 
-In the current chat, **Continue** sends “continue” as a normal message and leaves your draft alone. **Undo** asks before restoring the whole folder to its state before that session, including reversing any later changes. It needs a restore point. These actions are hidden for guests, in view-only chats and while the project is running.
+In the current chat, **Continue** sends “continue” and leaves your draft alone. Clear queued messages before continuing. If the agent needs a fresh chat, send a new message. **Undo** asks before restoring the whole folder to its state before that session, including reversing any later changes. It needs a restore point. These actions are hidden for guests, in view-only chats and while the project is running.
 
 **To steer the agent**, tell it in the chat, or edit the **Brief** or the **Plan**. Later sessions follow your changes.
 
@@ -130,7 +130,7 @@ In the current chat, **Continue** sends “continue” as a normal message and l
 Open **Settings → Alerts**. Nothing is sent until you turn on a device or email.
 
 1. On each phone or computer, select **Turn on for this device** and allow notifications. On iPhone, use **Share → Add to Home Screen** in Safari and open Subcrew from that icon first. Use the HTTPS web address or the desktop app on its own computer.
-2. On the web, you can also turn on **Email alerts**. Add your address under **Your account**. An Owner must have email working and turned on under **Sign-in and email**.
+2. On the web, you can also turn on **Email alerts**. An Owner must have email working and turned on under **Sign-in and email**. Add your address under **Your account** and confirm it using an emailed sign-in link. The main Owner can use **Confirm my email** under **Sign-in and email**.
 3. Choose **Send a test alert**. You can remove a device from any signed-in browser. Signing out of a browser also removes that browser’s alerts.
 
 By default, you hear when work requested in an app chat finishes, a session fails, gets stuck or hits a limit, or an agent needs sign-in or runs out of usage. Owners also hear about failed server releases and agent program updates. **Other work finished** adds schedules, Keep going, manual runs and requests from connected apps. Members get alerts only for sessions they start. Guests get none.
