@@ -453,7 +453,13 @@ test('the real server renames, pins, soft-deletes and restores chats and refuses
     assert.equal(newer.status, 200, JSON.stringify(newer.json));
     assert.notEqual(newer.json.conversationId, first);
     const finished = await waitForHttpRun(port, newer.json.runId);
-    assert.equal(finished.test_outcome, 'passed');
+    assert.equal(finished.test_outcome, 'unknown', 'the tool only returned "ok"');
+    // Reopening an older chat uses the stored command and output, even with a missed timing flag.
+    const updateLog = db.prepare('UPDATE run_logs SET content = ? WHERE run_id = ? AND seq = ?');
+    const [step] = finished.steps;
+    updateLog.run("$ /bin/bash -lc 'ulimit -c 0; timeout 180 npm test | tail'", finished.id, step.log_seq);
+    updateLog.run('ℹ tests 15\nℹ pass 15\nℹ fail 0', finished.id, step.result_seq);
+    db.prepare('UPDATE run_steps SET is_test = 0 WHERE run_id = ?').run(finished.id);
     const saved = await ok('GET', `/api/projects/${p.id}/conversations/${newer.json.conversationId}`);
     assert.equal(saved.runs[0].test_outcome, 'passed');
     await ok('POST', `/api/projects/${p.id}/conversations/${first}/restore`, { page: 'restore-after-new-run' });

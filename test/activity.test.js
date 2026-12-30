@@ -144,40 +144,91 @@ test('unionMs counts overlapping and parallel intervals once and clips them to t
   assert.equal(activity.unionMs([[0, 10], [5, NaN], [30, 20]]), 10);
 });
 
-test('only completed test commands count, and any recorded failure wins', () => {
-  const command = { log_seq: 2, kind: 'command', is_test: true, status: 'ok' };
-  const logs = [
-    { seq: 1, type: 'assistant', content: 'Tests passed.' },
-    { seq: 2, type: 'tool', content: '$ npm test' },
-    { seq: 3, type: 'tool_result', content: 'ok' },
-  ];
-  assert.equal(activity.testOutcome([command], logs), 'passed');
-  for (const status of ['interrupted', 'unknown', 'stopped', null]) {
-    assert.equal(activity.testOutcome([{ ...command, status }], logs), null);
+const wrappedNode = `$ /bin/bash -lc 'ulimit -c 0; export NODE_OPTIONS="--v8-pool-size=1" UV_THREADPOOL_SIZE=2; for ((i=0;i<45;i++)); do read n < /sys/fs/cgroup/pids.current; if (( n < 485 )); then break; fi; sleep 1; done; exec timeout --kill-after=6 240 node --import ./test/fixtures/test-env.mjs --test test/a.test.js'`;
+const filteredNode = `$ /bin/bash -lc 'ulimit -c 0; for key in "\${!RUNNER_@}"; do unset "$key"; done; set -o pipefail; timeout 180 node --import ./test/fixtures/test-env.mjs --test test/alerts.test.js | grep -E "^([iX]|  Error)"'`;
+const clippedSuite = `$ /bin/bash -lc "ulimit -c 0; set -o pipefail; timeout 1800 npm test 2>&1 | awk '… [317 more characters]`;
+const summary = 'ℹ tests 15\nℹ pass 15\nℹ fail 0';
+
+// Exercise the same logs with and without run_steps. Old timing flags can be wrong.
+function checkOutcome(expected, ...runs) {
+  const logs = [];
+  const steps = runs.map(([command, output, error]) => {
+    const log_seq = logs.push({ seq: logs.length + 1, type: 'tool', content: command });
+    const result_seq = logs.push({ seq: logs.length + 1, type: error ? 'tool_error' : 'tool_result', content: output });
+    return { kind: 'command', log_seq, result_seq, status: error ? 'failed' : 'ok', exit_code: error ? 1 : 0 };
+  });
+  assert.equal(activity.testOutcome(steps, logs), expected, JSON.stringify(runs));
+  assert.equal(activity.testOutcome([], logs), expected, JSON.stringify(runs));
+}
+
+test('wrapped test commands need runner summaries, even on a successful exit', () => {
+  for (const command of [wrappedNode, filteredNode, clippedSuite, "$ /bin/bash -lc 'npm test'", '$ npm test | tail', '$ npm test || true']) {
+    assert.equal(activity.isTestCommand(command), true, command);
+    checkOutcome('passed', [command, summary]);
+    checkOutcome('failed', [command, 'ℹ tests 15\nℹ pass 14\nℹ fail 1']);
+    checkOutcome('failed', [command, '(exit code 1)', true]);
+    checkOutcome('unknown', [command, 'ok']);
   }
-  assert.equal(activity.testOutcome([{ ...command, kind: 'edit' }], logs), null);
-  const failure = { ...command, log_seq: 4, status: 'failed' };
-  assert.equal(activity.testOutcome([command, failure], logs), 'failed');
-  assert.equal(activity.testOutcome([failure, command], logs), 'failed');
-  assert.equal(activity.testOutcome([command], [{ ...logs[1], content: "$ /bin/bash -lc 'npm test'" }]), 'passed');
-  for (const content of ['$ npm test || true', '$ npm test | tail', '$ echo "npm test"', '$ npm run build', '$ npm test\nexit 0',
-    '$ node --test-reporter=spec app.js', '$ pytest --collect-only', '$ npm test --help']) {
-    assert.equal(activity.testOutcome([command], [{ ...logs[1], content }]), null, content);
+  checkOutcome('failed', [filteredNode, '(exit code 1)']);
+  checkOutcome('passed', ['PS> node --test', '# pass 3\n# fail 0']);
+});
+
+test('mentions, file contents, syntax checks and dry runs never count, even with a summary', () => {
+  for (const command of [
+    '$ rg "npm test|node --test" src', `$ /bin/bash -lc 'grep -E "(npm test|node --test)" log'`,
+    '$ /bin/bash -lc "rg \\"--test|npm test x\\" src"', '$ npm test -- "--help"',
+    '$ sed -n "/; npm test/p" log', '$ cat "npm test"', '$ ps aux | grep "node --test"',
+    '$ pgrep -af "(npm test|node --test)"', '$ echo "run; npm test"', '$ echo hi # try ; npm test',
+    "$ /bin/bash -lc 'cat >run.sh <<EOF\nnpm test\nnode --test test/a.test.js\nEOF'",
+    '$ node --check test/a.test.js', '$ node --check --test', '$ node --test-reporter=spec app.js',
+    '$ npm test --help', '$ npx playwright test --list | cat', '$ npm run test --if-present',
+    '$ cargo test --no-run', '$ pytest --co', '$ pytest --collect-only', '$ npm test --dry-run=true',
+  ]) {
+    assert.equal(activity.isTestCommand(command), false, command);
+    checkOutcome(null, [command, summary]);
+    checkOutcome(null, [command, '(exit code 1)', true]);
   }
 });
 
-test('older sessions need a test command paired with its own result', () => {
-  const command = { type: 'tool', content: 'PS> node --test' };
-  const pass = { type: 'tool_result', content: '# pass 3\n# fail 0' };
+test('only a passing rerun of the failed files or the full suite clears a failure', () => {
+  const failure = [wrappedNode, '(exit code 1)', true];
+  const retry = ['$ node --test ./test/a.test.js', summary];
+  checkOutcome('passed', failure, retry);
+  checkOutcome('failed', retry, failure);
+  checkOutcome('failed', failure, [filteredNode, summary]);
+  checkOutcome('failed', failure, ['$ npm test -- test/b.test.js', summary]);
+  checkOutcome('failed', failure, ['$ npm run test:unit', summary]);
+  checkOutcome('failed', failure, ['$ node --test --test-name-pattern=only', summary]);
+  checkOutcome('failed', failure, ['$ node --test-name-pattern=only --test', summary]);
+  checkOutcome('failed', failure, [clippedSuite, 'ok']);
+  checkOutcome('failed', failure, [filteredNode, '2 failed'], retry);
+  checkOutcome('passed', failure, [filteredNode, '2 failed'], [clippedSuite, summary]);
+  checkOutcome('passed', ['$ node --test a.js b.js', '2 failed'], ['$ node --test b.js a.js', summary]);
+  checkOutcome('failed', ['$ npm test', '2 failed'], retry);
+});
+
+test('parallel commands use their own result, and ambiguous older logs stay unclear', () => {
+  const cmd = { seq: 1, type: 'tool', content: filteredNode };
+  const read = { seq: 2, type: 'tool', content: '$ cat log' };
+  const pass = { seq: 3, type: 'tool_result', content: summary };
+  const fail = { seq: 4, type: 'tool_result', content: '2 failed' };
+  const step = { kind: 'command', log_seq: 1, result_seq: 4, status: 'ok', is_test: false };
+  const logs = [cmd, read, pass, fail];
+  assert.equal(activity.testOutcome([step], logs), 'failed');
+  assert.equal(activity.testOutcome([{ ...step, result_seq: 3 }], logs), 'passed');
+  assert.equal(activity.testOutcome([{ ...step, result_seq: null }], [cmd, pass]), 'unknown');
+  assert.equal(activity.testOutcome([{ ...step, kind: 'edit' }], logs), null);
+  const suite = { ...step, log_seq: 2, result_seq: 3 };
+  assert.equal(activity.testOutcome([step, suite], [cmd, { ...read, content: clippedSuite }, pass, fail]), 'failed');
   const said = { type: 'assistant', content: '$ npm test\nTests passed' };
-  assert.equal(activity.testOutcome([], [command, pass]), 'passed');
-  assert.equal(activity.testOutcome([], [command, { type: 'tool_error', content: 'Error' }]), 'failed');
-  assert.equal(activity.testOutcome([], [command, { ...pass, content: '2 failed' }]), 'failed');
-  for (const logs of [[said], [said, pass], [command], [command, said, pass],
-    [command, { type: 'tool', content: 'Read index.js' }, pass],
-    [{ type: 'tool', content: '$ ls' }, command, pass],
-    [{ type: 'memory', content: '$ npm test' }, pass]]) {
-    assert.equal(activity.testOutcome([], logs), null);
+  for (const lines of [[said], [said, pass], [{ type: 'memory', content: '$ npm test' }, pass]]) {
+    assert.equal(activity.testOutcome([], lines), null);
+  }
+  for (const lines of [logs, [cmd], [cmd, said, pass], [read, cmd, pass]]) {
+    assert.equal(activity.testOutcome([], lines), 'unknown');
+  }
+  for (const status of ['interrupted', 'unknown', 'cancelled', null]) {
+    assert.equal(activity.testOutcome([{ ...step, status }], [cmd]), 'unknown');
   }
 });
 
@@ -187,7 +238,7 @@ test('isTestCommand finds test runs and leaves other commands alone', () => {
     '$ node --test test/activity.test.js', '$ node --test-reporter=spec --test', '$ pytest -q', '$ python -m pytest tests/',
     '$ npx jest', '$ npx vitest run', '$ npx playwright test', '$ go test ./...', '$ cargo test', '$ cd app && npm test',
     '$ CI=1 npm test', '$ timeout 120 npm test', '$ node scripts/run-browsers.mjs', '$ node tools/browser-home.cjs',
-    '$ git add . ; npm test',
+    '$ git add . ; npm test', '$ (npm test)', "$ /bin/bash -lc 'npm test'   # all tests",
   ]) assert.equal(activity.isTestCommand(label), true, label);
   for (const label of [
     '$ cat jest.config.js', '$ grep -r pytest .', '$ npm install', '$ npm run build', '$ echo npm test is next',
@@ -477,6 +528,31 @@ test("Claude: a subagent's own tool calls are not steps of their own", async () 
 
 // ---------- How the times nest ----------
 
+test('test timing uses the whole command before shortening the activity label', t => {
+  const { id: projectId } = newProject('wrapped-timing', 'codex');
+  const startedMs = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: startedMs });
+  const runId = Number(db.prepare(`INSERT INTO runs (project_id, trigger, started_at, status, agent)
+    VALUES (?, 'manual', ?, 'success', 'codex')`).run(projectId, new Date().toISOString()).lastInsertRowid);
+  const steps = activity.createSteps({ runId, projectId });
+  steps.agentStart();
+  steps.start({ key: 'first', kind: 'command', label: wrappedNode });
+  t.mock.timers.tick(1000);
+  steps.end('first');
+  steps.start({ key: 'second', kind: 'command' });
+  steps.describe('second', { label: wrappedNode });
+  t.mock.timers.tick(500);
+  steps.end('second');
+  steps.start({ key: 'search', kind: 'command', label: '$ rg "npm test|node --test"' });
+  t.mock.timers.tick(1000);
+  steps.end('search');
+  activity.finishRunActivity(runId, { steps, startedMs, projectId });
+  const saved = stepsOf(runId);
+  assert.equal(saved[0].label.length, 200);
+  assert.deepEqual(saved.map(s => s.is_test), [1, 1, 0]);
+  assert.equal(activity.sessionTiming(run(runId)).test_s, 1.5);
+});
+
 test('thinking during a tool is not thinking, the quiet wait is not model time, and times are clipped to the agent', () => {
   const project = newProject('timing-math', 'kimi');
   const t0 = Date.parse('2026-01-05T10:00:00.000Z');
@@ -747,29 +823,18 @@ test('the server records app_start, app_gap and app_stop, and closes a step a cr
   assert.deepEqual(JSON.parse(events[2].detail), { last_beat: oldBeat });
 });
 
-test('result cards do not turn incomplete logs, dry runs or empty test runs into passes', () => {
-  const cmd = { type: 'tool', seq: 4, content: '$ npm test' };
-  const output = content => ({ type: 'tool_result', seq: 5, content });
-  const step = { kind: 'command', status: 'ok', log_seq: 4, result_seq: 5, is_test: true };
-  for (const content of ['Starting tests…', '0 passed', 'No tests found', '# pass 1\n… [500 more characters]']) {
-    assert.equal(activity.testOutcome([], [cmd, output(content)]), null, content);
+test('result cards require complete runner summary lines and check for failures first', () => {
+  const cmd = '$ npm test';
+  for (const content of ['Starting tests…', '0 passed', 'No tests found', '# pass 0\n# fail 0', 'ℹ tests 0\nℹ pass 0\nℹ fail 0',
+    '# pass 1', '# pass 1\n# fail 0\n… [500 more characters]', 'Earlier 3 tests passed.', 'Tests passed!']) {
+    checkOutcome('unknown', [cmd, content]);
   }
-  for (const content of ['$ cargo test --no-run', '$ pytest --co', '$ npm run test --if-present', '$ npm test --dry-run=true']) {
-    assert.equal(activity.testOutcome([step], [{ ...cmd, content }]), null, content);
+  for (const content of ['Tests: 1 failed, 2 passed', 'Tests run: 3, Failures: 1, Errors: 0', '2 failed',
+    '3 passed, 1 failure', 'ℹ pass 2\nℹ fail 1', summary + '\n(exit code 1)']) {
+    checkOutcome('failed', [cmd, content]);
   }
-  assert.equal(activity.testOutcome([step], []), null, 'the timing flag also matches pipelines');
-  assert.equal(activity.testOutcome([step], [cmd, output('# pass 0\n# fail 0')]), null);
-  assert.equal(activity.testOutcome([step], [cmd, output('Tests: 1 failed, 2 passed')]), 'failed');
-  assert.equal(activity.testOutcome([], [cmd, output('Tests run: 3, Failures: 1, Errors: 0')]), 'failed');
-  assert.equal(activity.testOutcome([], [cmd, output('3 passed in 0.1s')]), 'passed');
-});
-
-test('Node spec summaries distinguish empty, failing and passing test suites', () => {
-  const cmd = { type: 'tool', seq: 1, content: '$ node --test' };
-  const step = { kind: 'command', status: 'ok', log_seq: 1, result_seq: 2 };
-  for (const [passed, failed, expected] of [[0, 0, null], [2, 1, 'failed'], [2, 0, 'passed']]) {
-    const output = { type: 'tool_result', seq: 2, content: `ℹ tests ${passed + failed}\nℹ pass ${passed}\nℹ fail ${failed}` };
-    assert.equal(activity.testOutcome([step], [cmd, output]), expected);
-    assert.equal(activity.testOutcome([], [cmd, output]), expected);
+  for (const content of ['3 passed in 0.1s', 'Tests: 2 passed, 2 total', 'test result: ok. 1 passed; 0 failed',
+    '✔ handles exit code 1\n✔ reports 1 failed test\n' + summary]) {
+    checkOutcome('passed', [cmd, content]);
   }
 });

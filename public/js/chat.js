@@ -515,6 +515,7 @@ export function resultHtml(run, reply, folder) {
 function testHtml(outcome) {
   if (outcome === 'passed') return '<strong class="tests-passed">Tests passed</strong>';
   if (outcome === 'failed') return '<strong class="tests-failed">Tests failed</strong>';
+  if (outcome === 'unknown') return '<span>Tests ran, result not clear</span>';
   return '<span>No tests seen</span>';
 }
 

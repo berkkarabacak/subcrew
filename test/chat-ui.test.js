@@ -326,6 +326,7 @@ test('only changed, finished sessions get a card, with escaped text and a separa
   for (const word of ['Updated', 'Extra details', 'Keep &lt;this&gt;']) assert.equal(html.split(word).length, 2);
   assert.match(render({ ...run, test_outcome: 'passed' }), /class="tests-passed">Tests passed/);
   assert.match(render({ ...run, test_outcome: 'failed' }), /class="tests-failed">Tests failed/);
+  assert.match(render({ ...run, test_outcome: 'unknown' }), /Tests ran, result not clear/);
   assert.equal(render({ ...run, changed_count: 0 }), '');
   assert.equal(render({ ...run, status: 'running' }), '');
 });
