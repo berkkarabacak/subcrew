@@ -11,6 +11,10 @@ Stop copy-pasting project context between AI subscriptions. Subcrew lets you han
   <img src="docs/images/home.webp" alt="Subcrew Home with recent project chats">
 </picture>
 
+See who works on what, live, at the top of every page.
+
+<img width="620" src="docs/images/agents-pill-open-dark.png" alt="Live card with ChatGPT, Kimi and Claude working, their progress and latest message">
+
 ## What you get
 
 - Use existing subscriptions or API keys.

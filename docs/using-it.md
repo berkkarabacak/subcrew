@@ -37,7 +37,7 @@ Look under the small arrow if Windows hides the icon. Drag it onto the taskbar t
 On **Home**, write a request, choose a project and press **Enter** to start a new chat. Subcrew remembers your last selection.
 
 - **Needs you** lists agents needing sign-in, credit or usage. It also shows held messages and projects whose last session failed or reached a limit in the past seven days.
-- **Working now** shows active chats.
+- The **agents pill** at the top of every page shows live work and plan progress. Open it and select an agent to go to its chat.
 - **Your chats** lists conversations across all projects.
 
 Open **Usage** for sessions, time and costs.

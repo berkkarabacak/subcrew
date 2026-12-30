@@ -286,10 +286,15 @@ export function createSteps({ runId, projectId, ctx = null }) {
       },
     });
   };
+  // Only conversations appear in the sidebar. Picture jobs use the same step recorder.
+  const work = (data) => {
+    if (ctx?.conversationId != null) emit('work', { runId, projectId, ...data });
+  };
   const finish = (entry, { status = 'ok', exitCode = null, outputChars = null, resultSeq = null } = {}, at = Date.now()) => {
     endStep.run(iso(at), Math.max(0, at - entry.startedMs), status, Number.isFinite(exitCode) ? exitCode : null,
       Number.isFinite(outputChars) ? outputChars : null, resultSeq ?? null, entry.id);
     entry.ended = { at, status };
+    work({ ended: entry.id });
     announce(entry);
   };
 
@@ -318,6 +323,8 @@ export function createSteps({ runId, projectId, ctx = null }) {
         const entry = { id: Number(res.lastInsertRowid), startedMs: at, kind, label: text, isTest, logSeq: logSeq ?? null };
         open.set(callKey, entry);
         latest.set(callKey, entry);
+        // The live card needs the start too, including calls with no log line. Never send command text.
+        work({ started: at, tool: { id: entry.id, kind, is_test: isTest } });
         return entry.id;
       });
     },

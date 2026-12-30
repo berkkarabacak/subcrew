@@ -10,6 +10,7 @@ import { readPanelTab, savePanelTab, wirePanelResize } from './js/projectPanel.j
 import { renderFiles } from './js/projectFiles.js';
 import { renderChat, closeChat, focusChatRun, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue, chatOnStep } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
+import { mountAgentsPill } from './js/agentsPill.js';
 import { mountHome } from './js/home.js';
 import { enterPage } from './js/motion.js';
 // feat/activity-log: a session's timing header and clock times; the Runs tab's Waited and Tools.
@@ -39,6 +40,7 @@ import { updateFuel } from './js/credits.js';
 import { draftsOwner, signOutClearingDrafts, watchDrafts } from './js/drafts.js';
 
 const view = $('#view');
+const agentsPill = mountAgentsPill($('#agents-pill'), refreshSidebarSoon);
 const projectPanel = $('#project-panel');
 const panelContent = $('#panel-content');
 const panelTabs = $('#panel-tabs');
@@ -368,7 +370,7 @@ async function refreshSidebar() {
   const request = ++sidebarRequest;
   const moves = sidebar.moves;
   const conversations = new Map();
-  const [projects, folders] = await Promise.all([api('GET', '/api/projects'), api('GET', '/api/sidebar-folders').catch(() => state.folders)]);
+  const [projects, folders] = await Promise.all([agentsPill.loadProjects(), api('GET', '/api/sidebar-folders').catch(() => state.folders)]);
   const shownProjects = groupProjects(projects, folders);
   const route = state.route;
   const open = [...shownProjects].flatMap(([folder, list]) => list.filter((p) =>
@@ -2990,6 +2992,7 @@ function connectOwnEvents() {
 }
 
 function onServerEvent(ev) {
+  if (ev.type === 'work' || ev.type === 'memory-changed' || (ev.type === 'log' && ev.data.type === 'assistant')) agentsPill.event(ev);
   if (ev.type === 'log') {
     whenChatReady(chatOnLog, ev.data);
     const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
@@ -3072,7 +3075,7 @@ function syncSidebar() {
   document.body.classList.toggle('side-hidden', !settings && !narrow && desktopHidden);
   document.body.classList.toggle('side-open', overlay);
   $('.main').inert = overlay;
-  for (const element of [view, $('#app-topbar'), $('#banner'), $('#project-notices')]) element.inert = sheet;
+  for (const element of [view, $('#app-topbar'), $('#agents-pill'), $('#banner'), $('#project-notices')]) element.inert = sheet;
   if (sheet) {
     projectPanel.setAttribute('role', 'dialog');
     projectPanel.setAttribute('aria-modal', 'true');
