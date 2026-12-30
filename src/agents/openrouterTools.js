@@ -7,7 +7,7 @@ import { getSetting } from '../settings.js';
 import {
   memoryHandlers, memoryInputShape, searchInputShape, MEMORY_TOOL, SEARCH_TOOL, MEMORY_DESCRIPTION, SEARCH_DESCRIPTION,
 } from '../memoryTools.js';
-import { clip, describeToolUse } from '../logFormat.js';
+import { clip, clipResult, describeToolUse } from '../logFormat.js';
 import { redact } from '../redact.js';
 import { killTree } from './processes.js';
 import { NO_STEPS, toolStepKind } from '../activity.js';
@@ -41,9 +41,12 @@ function runShell(command, folder, signal) {
       stop();
     }, 120_000);
     let output = '';
+    let tail = '';
     let problem = '';
     const append = (data) => {
+      // Keep a bounded tail for the log even after the model's input is full.
       if (output.length <= OUTPUT_LIMIT) output += data;
+      tail = (tail + data).slice(-OUTPUT_LIMIT);
     };
     for (const stream of [child.stdout, child.stderr]) {
       stream.setEncoding('utf8');
@@ -55,7 +58,7 @@ function runShell(command, folder, signal) {
       signal.removeEventListener('abort', stop);
       if (signal.aborted) problem = 'Command stopped.\n';
       if (code !== 0 && !problem) problem = `Command ended with exit code ${code ?? 'unknown'}.\n`;
-      resolve({ text: problem + clip(output, OUTPUT_LIMIT), isError: Boolean(problem) });
+      resolve({ text: problem + clip(output, OUTPUT_LIMIT), tail: output.length > OUTPUT_LIMIT ? tail : null, isError: Boolean(problem) });
     });
     signal.addEventListener('abort', stop, { once: true });
   });
@@ -147,7 +150,8 @@ export function openRouterTools({ projectId, runId, folder, signal, log, memoryW
         result = { text: signal.aborted ? 'Tool stopped.' : error.message, isError: true };
       }
       const text = clip(safe(result.text || '(No output)'), OUTPUT_LIMIT);
-      const logged = log(result.isError ? 'tool_error' : 'tool_result', clip(text, 1500));
+      const logged = log(result.isError ? 'tool_error' : 'tool_result',
+        clipResult(text, call.function?.name === 'Shell', result.tail && safe(result.tail)));
       steps.end(key, { status: result.isError ? 'failed' : 'ok', outputChars: String(result.text ?? '').length, resultSeq: logged?.seq });
       return { role: 'tool', tool_call_id: call.id, content: text };
     },

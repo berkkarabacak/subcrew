@@ -115,7 +115,7 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 
 When a session changes files, its result appears at the end of the chat. Open the file count to see the names. The card shows the start of the agent's reply and highlights a closing question or request for a decision when it recognises one. Open **More from the agent** for longer replies. Plain answers stay in the chat as usual. This works in older chats too, without another call to the agent.
 
-**Tests passed** means the test runner reported a pass with no failures. **Tests failed** stays visible until the same files or the full suite pass on a later run in that session. **Tests ran, result not clear** means Subcrew recognised a test command but couldn't confirm its result. **No tests seen** means it found no test command. Open the steps to check what ran.
+**Tests passed** means the test runner reported a pass with no failures. **Tests failed** stays visible until later runs in the same session cover the failed tests and finish successfully. Rerunning the files in batches counts too. If the log lacks a readable summary, even after a successful retry, the card says **Tests ran, result not clear**. **No tests seen** means Subcrew found no test command. Open the steps to check what ran.
 
 In the current chat, **Continue** sends “continue” and leaves your draft alone. Clear queued messages before continuing. If the agent needs a fresh chat, send a new message. **Undo** asks before restoring the whole folder to its state before that session, including reversing any later changes. It needs a restore point. These actions are hidden for guests, in view-only chats and while the project is running.
 

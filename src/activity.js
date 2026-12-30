@@ -7,6 +7,7 @@ import { redact } from './redact.js';
 import { getSetting } from './settings.js';
 import { MEMORY_SERVER } from './memoryTools.js';
 import { emit } from './events.js';
+import { RESULT_GAP } from './logFormat.js';
 
 export const STEP_KINDS = ['command', 'edit', 'read', 'search', 'memory', 'web', 'mcp', 'other'];
 const LABEL_MAX = 200;
@@ -32,48 +33,58 @@ const RUNNERS = [
 const TEST_COMMAND = new RegExp(String.raw`^${PREFIX}(${RUNNERS.join('|')})(?=\s|$)`, 'i');
 const NON_RUN = /\s['"]?(?:--(?:check|help|version|list(?:-?tests)?|collect-only|co|no-run|dry-?run|if-present)|-h)(?:=|['"]|\s|$)|\bvitest\s+list\b|\bnode\s+-c\b/i;
 
-// null means no runner, '' means the full suite. Keep selectors so a pass on
-// unrelated files (or a filtered run) cannot clear an earlier failure.
+// No files or filters means the full suite. Keep name filters separate so
+// an unfiltered rerun of the files can cover a filtered failure.
 function testScope(label) {
   const script = String(label ?? '').trim()
     .replace(/^(?:\$|PS>|>|Bash|Shell|PowerShell)\s+/i, '')
     .replace(/(?:^|[ \t]+)#.*$/gm, '')
     .replace(/^(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*?)\1?$/i,
-      (_, quote, body) => quote === '"' ? body.replace(/\\"/g, '"') : body)
+      // Some labels already show raw inner quotes. Otherwise undo one layer of shell escaping.
+      (_, quote, body) => quote === '"' && !/(?<!\\)"/.test(body) ? body.replace(/\\(["\\])/g, '$1') : body)
     .split('<<', 1)[0] // never scan a heredoc body
     .replace(/\s+\d?>&\d\b/g, '');
   // Keep quoted arguments together, including search patterns containing | or ;.
   // A clipped label can still have a complete command before the pipe.
   for (const part of script.match(/(?:'[^']*'?|"(?:\\.|[^"\\])*"?|\\.|[^'"\\;|&()\n])+/g) ?? []) {
-    const command = part.trim().replace(/\s+(--(?:import|require|loader|test-reporter)|-r)\s+/g, ' $1=');
+    const filters = [];
+    const command = part.trim()
+      .replace(/\btimeout\s+(?:-k|--kill-after)\s+/g, 'timeout --kill-after=')
+      .replace(/\s+(--test-name-pattern|--test-skip-pattern|--testNamePattern|-t|-k)(?:=|\s+)("[^"]*"|'[^']*'|\S+)/g,
+        (_, flag, name) => { filters.push(flag + '=' + name.replace(/^(['"])(.*)\1$/, '$2')); return ''; })
+      .replace(/\s+(--(?:import|require|loader|test-reporter|test-concurrency)|-r)\s+/g, ' $1=');
     const match = TEST_COMMAND.exec(command);
     if (!match || NON_RUN.test(command)) continue;
-    const args = (command.slice(match[0].length).match(/'[^']*'|"[^"]*"|\S+/g) ?? [])
-      .map(arg => arg.replace(/^(['"])(.*)\1$/, '$2').replace(/^\.\//, ''))
-      .filter(arg => !/^(?:--|-q|--runInBand|--watch=false|--test-concurrency=\d+|--(?:import|require|test-reporter)=\S+)$/.test(arg));
-    // Node accepts test filters before --test too.
-    args.push(...match[1].match(/--test-(?:only|name-pattern|skip-pattern|shard)\S*/g) ?? []);
-    if (/\stest[:-]|(?:run-browsers|browser-)[\w.-]*$/i.test(match[1])) args.push(match[1]);
-    return args.sort().join(' ');
+    const files = [];
+    const args = command.slice(match[0].length).replace(/\s+\d*>>?\s*("[^"]*"|'[^']*'|\S+)/g, '');
+    for (const token of args.match(/'[^']*'|"[^"]*"|\S+/g) ?? []) {
+      const arg = token.replace(/^(['"])(.*)\1$/, '$2').replace(/^\.\//, '');
+      if (/^(?:--|-q|--runInBand|--watch=false|--test-concurrency=\d+|--(?:import|require|test-reporter)=\S+)$/.test(arg)) continue;
+      if (arg.startsWith('-')) filters.push(arg);
+      else files.push(arg);
+    }
+    filters.push(...match[1].match(/--test-(?:only|shard)\S*/g) ?? []);
+    if (/\stest[:-]|(?:run-browsers|browser-)[\w.-]*$/i.test(match[1])) filters.push(match[1]);
+    return { files, filter: filters.sort().join(' ') };
   }
   return null;
 }
 
 export const isTestCommand = label => testScope(label) !== null;
 
-// Match runner summaries, not test names such as "✔ handles exit code 1".
+// Ignore test names such as "✔ handles exit code 1" when matching runner summaries.
 const FAILED = /^(?:\(?(?:command ended with )?exit code[: ]+-?[1-9]|(?:#|ℹ) fail [1-9]|(?:tests? |test result: )?fail(?:ed)?\b)/im;
 const FAILED_COUNT = /(?:^(?:=+\s*|tests?(?: suites?)?:?\s+)?|[,;] )[1-9]\d* (?:tests? )?(?:failed|failing|failures?|errors?)\b|\b(?:failures|errors): [1-9]/im;
-const INCOMPLETE = /\[\d+ more characters\]|\bno tests? (?:found|ran|collected)|^(?:#|ℹ) (?:tests|pass) 0\b|^(?:#|ℹ) cancelled [1-9]|\b0 (?:tests? )?passed\b/im;
+const INCOMPLETE = /\bno tests? (?:found|ran|collected)|^(?:#|ℹ) (?:tests|pass) 0\b|^(?:#|ℹ) cancelled [1-9]|\b0 (?:tests? )?passed\b/im;
 const NODE_PASS = /^(?:#|ℹ) pass [1-9]\d*\s*$/m;
 const NODE_ZERO_FAILURES = /^(?:#|ℹ) fail 0\s*$/m;
 const PASSED_COUNT = /^(?:=+\s*|Tests?:?\s+)?[1-9]\d* (?:tests? )?passed(?:, \d+ (?:total|skipped|todo|warnings?|failed))*(?: in [\d.]+s| \(\d+\))?(?:\s*=+)?$/im;
 const RUST_PASS = /^test result: ok\. [1-9]\d* passed; 0 failed\b/im;
 
-/** Walk backwards so only a later, confirmed pass can supersede an earlier result. */
+/** Walk backwards so later completed batches can cover the files of an earlier run. */
 export function testOutcome(steps, logs) {
   const lines = steps.length ? new Map(logs.map(log => [log.seq, log])) : null;
-  const passed = new Map();
+  const later = [];
   let outcome = null;
   for (let i = (steps.length || logs.length) - 1; i >= 0; i--) {
     const step = steps[i];
@@ -82,23 +93,26 @@ export function testOutcome(steps, logs) {
     if (command && command.type !== 'tool') continue;
     const scope = testScope(command?.content ?? step?.label);
     if (scope === null) continue;
-    // A concurrent pass isn't a rerun. Older logs without step IDs can only
-    // pair an isolated tool call with its immediately following result.
+    // Concurrent commands cannot repair one another.
     const end = step?.result_seq ?? step?.log_seq ?? i;
-    if (passed.get('') > end || passed.get(scope) > end) continue;
+    const covered = file => later.some(run => run.start > end && (!run.filter || run.filter === scope.filter)
+      && (!run.files.length || run.files.includes(file)));
+    if (scope.files.length ? scope.files.every(covered) : covered(null)) continue;
+    // Older logs without step IDs can only pair an isolated call with its following result.
     const result = step ? lines.get(step.result_seq)
       : ['tool', 'memory'].includes(logs[i - 1]?.type) ? null : logs[i + 1];
     if (step?.status === 'failed' || step?.exit_code || result?.type === 'tool_error') return 'failed';
-    const output = result?.type === 'tool_result' ? result.content : '';
-    const text = String(output).replace(/\x1b\[[\d;]*m|\uFE0F/g, '').replace(/^[ \t]+|[ \t]+$/gm, '');
-    if (FAILED.test(text) || FAILED_COUNT.test(text)) return 'failed';
-    const summary = (NODE_PASS.test(text) && NODE_ZERO_FAILURES.test(text)) || PASSED_COUNT.test(text) || RUST_PASS.test(text);
-    if ((!step || step.status === 'ok') && summary && !INCOMPLETE.test(text)) {
-      if (!passed.has(scope)) passed.set(scope, step?.log_seq ?? i);
-      outcome ??= 'passed';
-    } else {
-      outcome = 'unknown';
-    }
+    const ok = step ? step.status === 'ok' : result?.type === 'tool_result';
+    const output = result?.type === 'tool_result' ? String(result.content) : '';
+    const text = output.replace(/\x1b\[[\d;]*m|\uFE0F/g, '').replace(/^[ \t]+|[ \t]+$/gm, '');
+    // An old end clip has no final summary. Never combine counts on opposite sides of a gap.
+    const clipped = /\[\d+ more characters\]\s*$/.test(text);
+    if (!clipped && (FAILED.test(text) || FAILED_COUNT.test(text))) return 'failed';
+    if (ok) later.push({ ...scope, start: step?.log_seq ?? i });
+    const tail = text.slice(Math.max(0, text.lastIndexOf(RESULT_GAP)));
+    const summary = (NODE_PASS.test(tail) && NODE_ZERO_FAILURES.test(tail)) || PASSED_COUNT.test(tail) || RUST_PASS.test(tail);
+    if (!ok || clipped || !summary || INCOMPLETE.test(tail)) outcome = 'unknown';
+    else outcome ??= 'passed';
   }
   return outcome;
 }
@@ -342,6 +356,7 @@ export function createSteps({ runId, projectId, ctx = null }) {
     isOpen(key) {
       return open.has(String(key));
     },
+    isCommand: key => latest.get(String(key))?.kind === 'command',
     /** A turn ended or the agent returned: steps still open end now, cancelled when the run is being stopped. */
     closeOpen(at = Date.now()) {
       safely(() => {
@@ -397,6 +412,7 @@ export const NO_STEPS = {
   describe() {},
   end() {},
   isOpen: () => false,
+  isCommand: () => false,
   closeOpen() {},
   thinking() {},
   idle() {},

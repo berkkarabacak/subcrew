@@ -75,6 +75,7 @@ const { startRun, activeRunId, sendMessage, releaseQueued } = await import('../s
 const { setSetting } = await import('../src/settings.js');
 const { db } = await import('../src/db.js');
 const activity = await import('../src/activity.js');
+const { clip, formatMessage } = await import('../src/logFormat.js');
 const { bus } = await import('../src/events.js');
 
 const app = express();
@@ -190,21 +191,81 @@ test('mentions, file contents, syntax checks and dry runs never count, even with
   }
 });
 
-test('only a passing rerun of the failed files or the full suite clears a failure', () => {
+test('escaped quotes keep search patterns inside their arguments in a double-quoted shell', () => {
+  const wrap = script => '$ /bin/bash -lc ' + JSON.stringify(script);
+  const searches = [
+    "rg -n 'Open folder|Move project to folder|…|Scheduled tasks|side-account' public/{app.js,index.html,js} test | head -80; rg -n 'hidden\\]|summary|…' public/style.css",
+    'rg -n "data-title=\\"foo|npm test x|node --test file\\"" public',
+    'sed -n "/class=\\"foo|node --test test/a.js|npm test x\\"/p" log',
+    'cat "notes-\\"test|node --test foo|npm test x\\""',
+  ];
+  for (const search of searches) {
+    assert.equal(activity.isTestCommand(wrap(search)), false, search);
+    assert.equal(activity.isTestCommand('$ /bin/bash -lc "' + search + '"'), false, search);
+    checkOutcome(null, [wrap(search), '.side-account { display: none; }']);
+    checkOutcome(null, [wrap(search), summary]);
+    checkOutcome('passed', [wrap(search + '; npm test'), summary]);
+  }
+});
+
+test('a later covering run supersedes a failure even if its successful output was cut off', () => {
   const failure = [wrappedNode, '(exit code 1)', true];
   const retry = ['$ node --test ./test/a.test.js', summary];
   checkOutcome('passed', failure, retry);
+  checkOutcome('unknown', failure, ['$ timeout -k 6 240 node --test test/a.test.js > report.log 2>&1', '']);
+  checkOutcome('passed', ['$ node --test test/a.test.js > old.log 2>&1', '1 failed'], retry);
   checkOutcome('failed', retry, failure);
   checkOutcome('failed', failure, [filteredNode, summary]);
   checkOutcome('failed', failure, ['$ npm test -- test/b.test.js', summary]);
   checkOutcome('failed', failure, ['$ npm run test:unit', summary]);
   checkOutcome('failed', failure, ['$ node --test --test-name-pattern=only', summary]);
   checkOutcome('failed', failure, ['$ node --test-name-pattern=only --test', summary]);
-  checkOutcome('failed', failure, [clippedSuite, 'ok']);
+  checkOutcome('unknown', failure, [clippedSuite, 'ok']);
+  checkOutcome('unknown', failure, [wrappedNode, 'running… [3205 more characters]']);
+  checkOutcome('failed', failure, [filteredNode, 'running… [3205 more characters]']);
   checkOutcome('failed', failure, [filteredNode, '2 failed'], retry);
   checkOutcome('passed', failure, [filteredNode, '2 failed'], [clippedSuite, summary]);
   checkOutcome('passed', ['$ node --test a.js b.js', '2 failed'], ['$ node --test b.js a.js', summary]);
   checkOutcome('failed', ['$ npm test', '2 failed'], retry);
+});
+
+test('later tests can cover failed files together, but a narrower filter cannot', () => {
+  const group = ['$ node --test a.js b.js c.js', '2 failed'];
+  const ab = ['$ node --test b.js ./a.js', summary];
+  const c = ['$ node --test c.js', summary];
+  const more = '$ node --test --test-concurrency=1 d.js c.js a.js b.js';
+  const filtered = '$ node --test --test-name-pattern="one case" a.js b.js';
+  checkOutcome('passed', group, [more, summary]);
+  checkOutcome('unknown', group, [more, 'ok']);
+  checkOutcome('passed', group, ab, c);
+  checkOutcome('unknown', group, ab, [c[0], 'ok']);
+  checkOutcome('passed', group, ['$ node --test a.js', summary], ['$ node --test b.js', summary], c);
+  checkOutcome('failed', group, ab);
+  checkOutcome('failed', group, c, [filtered, summary]);
+  checkOutcome('passed', [filtered, '1 failed'], ab);
+  checkOutcome('unknown', [filtered, '1 failed'], [ab[0], 'ok']);
+  checkOutcome('failed', [filtered, '1 failed'], [filtered.replace('one case', 'other case'), summary]);
+  checkOutcome('failed', group, ab, c, [ab[0], '1 failed'], c);
+});
+
+test('command logs preserve the end within the same budget and only trust a complete final summary', () => {
+  const long = 'starting tests\n' + 'x'.repeat(4500) + '\n';
+  const log = (content, command = true) => formatMessage({ type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: 'shell', content },
+  ] } }, id => command && id === 'shell')[0].content;
+  const kept = log(long + summary);
+  assert.ok(kept.startsWith('starting tests\n'));
+  assert.match(kept, /middle.*omitted/i);
+  assert.ok(kept.endsWith(summary));
+  assert.ok(kept.length <= 1500);
+  assert.equal(log(summary), summary);
+  assert.equal(log(long, false), clip(long, 1500));
+  checkOutcome('passed', [wrappedNode, kept]);
+  checkOutcome('failed', [wrappedNode, log(long + 'ℹ pass 14\nℹ fail 1')]);
+  checkOutcome('failed', [wrappedNode, log('ℹ fail 1\n' + long + summary)]);
+  checkOutcome('unknown', [wrappedNode, log(summary + '\n' + long)]);
+  checkOutcome('unknown', [wrappedNode, log('ℹ pass 15\n' + long + 'ℹ fail 0')]);
+  checkOutcome('unknown', [wrappedNode, clip(summary + '\n' + long, 1500)]);
 });
 
 test('parallel commands use their own result, and ambiguous older logs stay unclear', () => {
@@ -220,6 +281,10 @@ test('parallel commands use their own result, and ambiguous older logs stay uncl
   assert.equal(activity.testOutcome([{ ...step, kind: 'edit' }], logs), null);
   const suite = { ...step, log_seq: 2, result_seq: 3 };
   assert.equal(activity.testOutcome([step, suite], [cmd, { ...read, content: clippedSuite }, pass, fail]), 'failed');
+  const retry = { ...suite, log_seq: 5, result_seq: null };
+  const retried = [...logs, { ...cmd, seq: 5 }];
+  assert.equal(activity.testOutcome([step, retry], retried), 'unknown');
+  assert.equal(activity.testOutcome([step, { ...retry, status: 'cancelled' }], retried), 'failed');
   const said = { type: 'assistant', content: '$ npm test\nTests passed' };
   for (const lines of [[said], [said, pass], [{ type: 'memory', content: '$ npm test' }, pass]]) {
     assert.equal(activity.testOutcome([], lines), null);
@@ -309,7 +374,7 @@ test('runEndReason maps how a run ended', () => {
 test('ChatGPT: two turns with reused item ids are two steps, timed, with thinking and token deltas', async () => {
   const project = newProject('codex-activity', 'codex');
   const started = sendMessage(project.id, '[fake:activity] [fake:think-ms=500] [fake:step-ms=700] first');
-  assert.equal(sendMessage(project.id, '[fake:activity] [fake:step-ms=300] second').queued, true);
+  assert.equal(sendMessage(project.id, '[fake:activity] [fake:step-ms=300] [fake:long-report] second').queued, true);
   await waitIdle(project.id);
   const r = run(started.runId);
   assert.equal(r.status, 'success', r.error);
@@ -325,6 +390,10 @@ test('ChatGPT: two turns with reused item ids are two steps, timed, with thinkin
     assert.equal(logs.find((l) => l.seq === step.log_seq)?.content, '$ npm test');
     assert.equal(logs.find((l) => l.seq === step.result_seq)?.type, 'tool_result');
   }
+  const report = logs.find(l => l.seq === steps[1].result_seq).content;
+  assert.ok(report.startsWith('starting\n') && report.endsWith(summary));
+  assert.ok(steps[1].output_chars > 1500 && report.length <= 1500);
+  assert.equal(activity.testOutcome(steps, logs), 'passed');
   assertTimedSteps(steps);
   assertTimingParts(r);
   assert.equal(r.tool_calls, 2);
@@ -487,6 +556,21 @@ test('ChatGPT: a continued thread without a saved reading gets no tokens, and it
   const third = sendMessage(project.id, '[fake:activity] third');
   await waitIdle(project.id);
   assert.deepEqual([run(third.runId).input_tokens, run(third.runId).output_tokens], [1200, 80]);
+});
+
+test('OpenRouter keeps the command tail in the log after the model input fills up', async () => {
+  const { openRouterTools } = await import('../src/agents/openrouterTools.js');
+  const logs = [];
+  const tools = openRouterTools({
+    folder: tmp, signal: new AbortController().signal, log: (type, content) => logs.push({ type, content }),
+  });
+  const command = `"${process.execPath}" -e "console.log('start' + 'x'.repeat(140000)); console.log('# pass 1'); console.log('# fail 0')"`;
+  const reply = await tools.execute({ function: { name: 'Shell', arguments: JSON.stringify({ command }) } });
+  const result = logs.at(-1);
+  assert.equal(result.type, 'tool_result');
+  assert.ok(result.content.startsWith('start') && result.content.length <= 1500);
+  assert.match(result.content, /# pass 1\s+# fail 0\s*$/);
+  assert.doesNotMatch(reply.content, /# fail 0/);
 });
 
 test('OpenRouter: a tool call is a step, and every request\'s tokens are added up', async () => {

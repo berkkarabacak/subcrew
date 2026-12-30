@@ -254,7 +254,8 @@ async function exec() {
     const id = nextId();
     emit({ type: 'item.started', item: { id, type: 'command_execution', command: 'npm test', aggregated_output: '', status: 'in_progress' } });
     await sleep(stepMs);
-    emit({ type: 'item.completed', item: { id, type: 'command_execution', command: 'npm test', aggregated_output: 'ok', exit_code: 0, status: 'completed' } });
+    const report = prompt.includes('[fake:long-report]') ? 'starting\n' + 'test output\n'.repeat(400) + 'ℹ tests 15\nℹ pass 15\nℹ fail 0' : 'ok';
+    emit({ type: 'item.completed', item: { id, type: 'command_execution', command: 'npm test', aggregated_output: report, exit_code: 0, status: 'completed' } });
     message('Activity done.');
     return completed();
   }

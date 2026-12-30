@@ -10,7 +10,7 @@ import {
 } from './kimiInfo.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER } from '../memoryTools.js';
-import { clip } from '../logFormat.js';
+import { clip, clipResult } from '../logFormat.js';
 import { redact } from '../redact.js';
 import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
 import { NO_STEPS, acpStepKind, acpThinking } from '../activity.js';
@@ -194,7 +194,7 @@ export async function runKimiConversation({ ctx, checkOnly = false, useCliDefaul
         logCall(u.toolCallId);
         if (call) call.done = true;
         const text = toolResultText(u);
-        const result = text ? log(u.status === 'failed' ? 'tool_error' : 'tool_result', clip(text, 1500)) : null;
+        const result = text ? log(u.status === 'failed' ? 'tool_error' : 'tool_result', clipResult(text, steps.isCommand(u.toolCallId))) : null;
         steps.end(u.toolCallId, { status: u.status === 'failed' ? 'failed' : 'ok', outputChars: text.length, resultSeq: result?.seq });
         break;
       }
