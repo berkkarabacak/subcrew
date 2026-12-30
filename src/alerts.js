@@ -1,0 +1,146 @@
+// The server and the release CLI share this outbox. Only identifiers go in it.
+// Read the project name and the person's current permissions again before sending.
+import { randomUUID } from 'node:crypto';
+import { db, now, transaction } from './db.js';
+import { SERVER_MODE } from './serverMode.js';
+import { webOrigin } from './webAddress.js';
+import { mailOn, sendAppMail } from './signinSettings.js';
+import { validMailAddress } from './mail.js';
+import { sendPush } from './push.js';
+import { redact } from './redact.js';
+import { AGENTS } from '../public/js/agents.js';
+
+export const defaults = {
+  email: false, finished: true, automatic: false, failed: true, agent: true, release: true, update: true,
+};
+
+export function recipient(id) {
+  const user = SERVER_MODE ? db.prepare('SELECT role, email FROM users WHERE id = ?').get(id)
+    : id === 0 && { role: 'owner' };
+  if (!user) return null;
+  const row = db.prepare('SELECT options FROM alert_preferences WHERE user_id = ?').get(id);
+  const options = { ...defaults, ...JSON.parse(row?.options ?? '{}') };
+  const email = validMailAddress(user.email) && mailOn() ? user.email : null;
+  const devices = db.prepare(`SELECT d.* FROM alert_devices d LEFT JOIN sessions s ON d.session = s.token_hash
+    WHERE d.user_id = ? AND (d.session IS NULL OR s.expires_at > ?)`).all(id, now());
+  return { id, owner: user.role === 'owner', options, email, devices };
+}
+
+export function subscribers() {
+  return db.prepare('SELECT user_id FROM alert_preferences').all().map(row => recipient(row.user_id))
+    .filter(p => p && (p.devices.length || (p.options.email && p.email)));
+}
+
+const readRun = db.prepare(`SELECT r.id, r.project_id, r.conversation_id, r.trigger, r.started_by_kind, r.started_by_id,
+  r.agent, r.status, r.end_reason, p.name FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?`);
+const agentReason = run => ['auth', 'credit', 'refused', 'usage_limit'].includes(run.end_reason);
+function wants(person, kind, run) {
+  if (!person.owner && !(run?.started_by_kind === 'web' && run.started_by_id === 'user:' + person.id)) return false;
+  return person.options[kind] || (kind === 'failed' && person.options.agent && agentReason(run));
+}
+
+function enqueue(event, kind, { run = null, agent = null } = {}) {
+  for (const p of subscribers()) {
+    if (!wants(p, kind, run)) continue;
+    // The same outage can end a run and be seen by the next minute's status check.
+    if (kind === 'agent' && db.prepare(`SELECT 1 FROM alert_queue q JOIN runs r ON r.id = q.run_id
+      WHERE q.user_id = ? AND q.created > ? AND r.agent = ? AND
+        CASE WHEN ? THEN r.end_reason = 'auth' ELSE r.end_reason IN ('usage_limit','credit','refused','budget') END`)
+      .get(p.id, Date.now() - 120000, agent, Number(event.startsWith('auth-')))) continue;
+    if (run && agentReason(run)) db.prepare("DELETE FROM alert_queue WHERE user_id = ? AND sent = 0 AND kind = 'agent' AND agent = ?").run(p.id, run.agent);
+    db.prepare(`INSERT OR IGNORE INTO alert_queue(user_id, event, kind, run_id, agent, created)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(p.id, event, kind, run?.id ?? null, agent, Date.now());
+  }
+}
+
+export function queueRun(id) {
+  const run = readRun.get(id);
+  if (!run || !['failed', 'limit_reached', 'success'].includes(run.status)) return;
+  const chat = run.trigger === 'chat' && ['web', 'computer'].includes(run.started_by_kind);
+  enqueue('run-' + id, run.status === 'success' ? (chat ? 'finished' : 'automatic') : 'failed', { run });
+}
+
+export function queueRelease(kind, key) {
+  if (!['release', 'update'].includes(kind) || !/^[a-zA-Z0-9._-]{1,128}$/.test(key ?? '')) throw new Error('Invalid release report.');
+  transaction(() => enqueue(kind + '-' + key, kind), 'IMMEDIATE');
+}
+
+// Remember an outage across restarts. A recovery allows the next outage to alert.
+export function noteOutage(agent, reason) {
+  const previous = db.prepare('SELECT reason FROM alert_outages WHERE agent = ?').get(agent)?.reason;
+  if (previous === reason) return;
+  transaction(() => {
+    if (!reason) return db.prepare('DELETE FROM alert_outages WHERE agent = ?').run(agent);
+    db.prepare('INSERT OR REPLACE INTO alert_outages VALUES (?, ?)').run(agent, reason);
+    enqueue(reason + '-' + randomUUID(), 'agent', { agent });
+  });
+}
+
+function projectTitle(name) {
+  const clean = redact(name).replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim();
+  return !clean || /[\\/]|\[REDACTED\]/.test(clean) ? 'Subcrew' : clean.slice(0, 80);
+}
+
+function message(item, run) {
+  if (run) {
+    const title = projectTitle(run.name);
+    const href = '#/project/' + run.project_id + '/chat/' + (run.conversation_id ?? run.id);
+    let body = 'The agent finished the work.';
+    if (item.kind === 'failed') {
+      body = run.end_reason === 'auth' ? 'The agent needs sign-in.'
+        : ['usage_limit', 'credit'].includes(run.end_reason) ? 'The agent ran out of usage or credit.'
+        : ['stuck', 'loop'].includes(run.end_reason) ? 'The session got stuck.'
+        : run.status === 'limit_reached' ? 'The session reached a limit.' : 'The session failed.';
+    }
+    return { title, body, href };
+  }
+  if (item.kind === 'agent') {
+    const agent = AGENTS.find(a => a.id === item.agent);
+    const problem = item.event.startsWith('auth-') ? ' needs sign-in.' : ' is out of usage or credit.';
+    return { title: 'Subcrew', body: agent.label + problem, href: '#/settings/' + agent.page };
+  }
+  return { title: 'Subcrew', body: item.kind === 'update' ? 'An agent program update failed.' : 'A server release failed.', href: '#/' };
+}
+
+export async function deliver(person, payload, { push = sendPush, mail = sendAppMail } = {}) {
+  const sends = person.devices.map(async device => {
+    const code = await push({ endpoint: device.endpoint, keys: JSON.parse(device.keys) }, payload);
+    if (code === 404 || code === 410) db.prepare('DELETE FROM alert_devices WHERE id = ?').run(device.id);
+    return code >= 200 && code < 300;
+  });
+  if (person.options.email && person.email && mailOn()) {
+    sends.push(mail({ to: person.email, subject: payload.title + ' · ' + payload.body,
+      text: payload.title + '\n' + payload.body + '\n\n' + webOrigin() + '/' + payload.href }).then(() => true));
+  }
+  const results = await Promise.allSettled(sends);
+  return results.filter(r => r.value === true).length;
+}
+
+// Claim each event once, before network I/O. Bundle nearby events for the same
+// chat so the notification always opens the right conversation. Problems win.
+export async function flushAlerts(send = deliver, at = Date.now()) {
+  const rows = db.prepare('SELECT * FROM alert_queue WHERE sent = 0 ORDER BY created').all();
+  if (!rows.length || rows[0].created > at - 12000) return;
+  const groups = new Map();
+  for (const item of rows) {
+    const person = recipient(item.user_id);
+    const run = item.run_id && readRun.get(item.run_id);
+    if (!person || !wants(person, item.kind, run)) continue;
+    const payload = message(item, run);
+    const key = person.id + ':' + payload.href + (run ? '' : item.kind);
+    const group = groups.get(key) ?? { person, payload, count: 0 };
+    if (item.kind === 'failed') group.payload = payload;
+    group.count++;
+    groups.set(key, group);
+  }
+  transaction(() => {
+    const mark = db.prepare('UPDATE alert_queue SET sent = 1 WHERE user_id = ? AND event = ?');
+    for (const item of rows) mark.run(item.user_id, item.event);
+    db.prepare('DELETE FROM alert_queue WHERE sent = 1 AND created < ?').run(at - 30 * 86400000);
+  });
+  await Promise.all([...groups.values()].map(async ({ person, payload, count }) => {
+    if (count > 1) payload.body += ' And ' + (count - 1) + ' more.';
+    const sent = await send(person, payload);
+    if (!sent && (person.devices.length || (person.email && person.options.email))) console.warn('No alert destination accepted the message.');
+  }));
+}

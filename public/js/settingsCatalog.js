@@ -17,6 +17,21 @@ const subscriptionRows = [
 ];
 
 export const SETTINGS_PAGES = {
+  alerts: {
+    title: 'Alerts', icon: 'mail', member: true, personal: true,
+    subtitle: 'Alerts are off until you turn on a device or email.',
+    rows: [
+      row('devices', 'Phone and computer notifications', 'On iPhone, add Subcrew to the Home Screen, then open it there.'),
+      row('email', 'Email alerts', 'Send alerts to my account email.', web),
+      row('finished', 'Work finished in chat', 'When someone asks in the app.'),
+      row('automatic', 'Other work finished', 'Schedules, Keep going, manual runs, MCP and API requests.', { ownerOrDesktop: true }),
+      row('failed', 'Session problems', 'When a session fails, gets stuck or reaches a limit.'),
+      row('agent', 'Agent needs attention', 'When an agent needs sign-in or runs out of usage or credit.'),
+      row('release', 'Server release failed', '', { forRole: 'owner' }),
+      row('update', 'Agent program update failed', '', { forRole: 'owner' }),
+      row('test', 'Send a test alert'),
+    ],
+  },
   general: {
     title: 'General', icon: 'settings', subtitle: 'Choose how the app behaves.',
     rows: [
@@ -228,7 +243,7 @@ export const SETTINGS_GROUPS = [
   { title: 'Subscription agents', pages: agentPages(true) },
   { title: 'Pay-per-use agents', pages: agentPages(false) },
   { title: 'Integrations', pages: ['github', 'claude-code', 'picture-jobs'] },
-  { title: 'Access', pages: ['people', 'account', 'sign-in', 'web-address', 'share'] },
+  { title: 'Access', pages: ['people', 'account', 'alerts', 'sign-in', 'web-address', 'share'] },
   { title: 'Data and help', pages: ['backup', 'move', 'help'] },
 ];
 
@@ -247,7 +262,8 @@ const roleAllows = (page, role) => (!page.owner || role === 'owner') && (!page.p
   (role !== 'member' || Boolean(page.member));
 
 export function settingsAvailable(entry, flags = {}) {
-  return (!entry.ownerOrDesktop || !flags.serverMode || flags.me?.role === 'owner') &&
+  return (!entry.personal || !flags.serverMode || Boolean(flags.me?.role && !flags.guest && flags.me.role !== 'guest')) &&
+    (!entry.ownerOrDesktop || !flags.serverMode || flags.me?.role === 'owner') &&
     (entry.mode !== 'desktop' || !flags.serverMode) &&
     (entry.mode !== 'web' || Boolean(flags.serverMode)) &&
     (!entry.tray || Boolean(flags.trayAvailable)) && (!entry.restart || Boolean(flags.canRestart)) &&

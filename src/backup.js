@@ -63,6 +63,7 @@ export const PORTABLE_SETTINGS = {
 };
 /** Secrets: never in a backup. The manifest names them, so that a restore can say what to set again. */
 export const SECRET_SETTINGS = {
+  vapid_key: 'The Web Push signing key',
   api_key: 'The Claude API key',
   github_token: 'The GitHub token',
   openrouter_key: 'The OpenRouter API key',
@@ -85,6 +86,7 @@ export const LOCAL_SETTINGS = [
 ];
 /** Other secrets that are never in a backup (they are not settings). */
 const OTHER_SECRETS = {
+  alert_devices: 'Alert devices, preferences and pending alerts',
   users: 'People’s accounts, email addresses and password hashes',
   invites: 'Invite email addresses and invite-token hashes',
   reset_links: 'Password-reset token hashes',
@@ -171,7 +173,7 @@ function projectFiles(folder) {
     for (const item of items) {
       const relPath = rel ? `${rel}/${item.name}` : item.name;
       const full = path.join(dir, item.name);
-      if (containsData && (samePath(full, PICTURE_DIR) || samePath(full, DATA_DIR) || (/^(?:openrouter|openai|github-client-secret|google-client-secret|smtp-password)\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
+      if (containsData && (samePath(full, PICTURE_DIR) || samePath(full, DATA_DIR) || (/^(?:openrouter|openai|github-client-secret|google-client-secret|smtp-password|vapid)\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
       let kind = item;
       if (item.isSymbolicLink()) {
         // On Windows a folder listing calls more things a link than are (files that OneDrive keeps in step, for

@@ -72,7 +72,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.4.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.5.0"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
@@ -239,6 +239,16 @@ cd /opt/agent-runner && git pull && deploy/run.sh
   recorded deployed commit skip the pause and wait. To end a pause sooner, run `docker exec agent-runner node src/cli.js resume-new-work`.
 - An MCP client whose connection was cut can call `wait_for_reply` again with the same ticket. If a backup restore was
   interrupted, upload that backup again.
+
+### Alerts
+
+Use **Settings → Alerts** on the HTTPS site. Each person chooses their devices and whether to use their account email. Web Push uses the browser’s push service. It needs no separate service account. Allow outgoing HTTPS to the push services and keep the site’s public address correct for email links. Subcrew uses the existing mail server only while **Sign-in and email** has email turned on.
+
+Keep `/data/vapid.key` private and persistent with the app data. Subcrew creates this signing key when someone first opens Alerts. The database holds subscriptions, preferences and pending alerts. Downloadable backups omit all of these. If the key is lost or the site address changes, remove the old devices and turn them on again. Signing everyone out revokes the devices linked to their sessions.
+
+On failure, `deploy/release.sh` saves an empty `alert-release-*` or `alert-update-*` file under `/var/lib/agent-runner-release`. A background task calls `docker exec agent-runner node src/cli.js alert-failure` with the kind and a fingerprint. It sends no log or commit text. The release keeps its own exit status and never waits for delivery. If the app is down or too old to accept the report, the next timer or manual release retries it even if there is nothing to build. To retry just the reports, run `/opt/agent-runner/deploy/release.sh send-alerts` as root. The file disappears once the app accepts the report. The server groups alerts for about 12 seconds and remembers sent events for 30 days.
+
+To check the setup, turn on a device, send a test alert, then close the page while an app chat finishes. Press its notification and check that the same chat opens. For email, check the account address and the mail test in **Sign-in and email**.
 
 ### Releases on the server, without GitHub Actions
 

@@ -1,0 +1,7 @@
+{
+  "name": "Subcrew",
+  "short_name": "Subcrew",
+  "start_url": "/",
+  "display": "standalone",
+  "icons": [{ "src": "/icon.png", "type": "image/png", "sizes": "any" }]
+}

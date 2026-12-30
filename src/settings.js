@@ -23,6 +23,7 @@ export const DEFAULTS = {
   picture_batch: 4,
   picture_parallel: 1,
   picture_days: 7,
+  vapid_key: '',
   api_key: '',
   github_token: '',
   openrouter_key: '',
@@ -100,11 +101,12 @@ const BOOLEAN = new Set(['picture_jobs', 'picture_flow', 'picture_flow_rights', 
 // a guest with the other settings.
 export const SIGN_IN_SETTINGS = ['github_client_id', 'github_client_secret', 'github_signin', 'google_client_id', 'google_client_secret', 'google_signin',
   'smtp_host', 'smtp_port', 'smtp_user', 'smtp_password', 'smtp_from', 'mail_on', 'mail_last_attempt'];
-const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash',
+const PRIVATE = new Set(['vapid_key', 'api_key', 'github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash',
   ...SIGN_IN_SETTINGS]);
 
 // Kept apart from SQLite so it stays out of the app's daily database backups too.
 const keyFiles = new Map([
+  ['vapid_key', path.join(DATA_DIR, 'vapid.key')],
   ['github_token', path.join(DATA_DIR, 'github-token.key')],
   ['openrouter_key', path.join(DATA_DIR, 'openrouter.key')],
   ['openai_key', path.join(DATA_DIR, 'openai.key')],

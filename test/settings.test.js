@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AGENTS } from '../public/js/agents.js';
 import { SETTINGS_GROUPS, SETTINGS_PAGES, searchSettings, settingsAvailable } from '../public/js/settingsCatalog.js';
-import { agentReadiness } from '../public/js/settingsNav.js';
+import { agentReadiness, settingsNavigation } from '../public/js/settingsNav.js';
 import { madeByText, settingsPageHtml, wireSettingsPage } from '../public/js/settingsPages.js';
 import { bindInstantSetting } from '../public/js/settingsUi.js';
 import { showAccountSettings } from '../public/js/accounts.js';
@@ -25,7 +25,7 @@ test('every settings menu item renders a titled page in the shared order', () =>
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
     'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'claude-code', 'picture-jobs',
-    'people', 'account', 'sign-in', 'web-address', 'share', 'backup', 'move', 'help',
+    'people', 'account', 'alerts', 'sign-in', 'web-address', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
   for (const page of pages) {
@@ -666,4 +666,59 @@ test('Runs and limits has the keep going rows: four numbers and the paid switch,
   const found = searchSettings('keep going', desktop).map(({ row }) => row);
   for (const row of rows) assert.ok(found.includes(row), row);
   assert.ok(searchSettings('continue plan', desktop).some(({ row }) => row === 'keep-going-sessions'));
+});
+
+test('Settings keeps every permitted link once, puts warnings first and searches folded pages', (t) => {
+  globalThis.document = { activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  const links = { contains: () => false };
+  const search = { value: '' };
+  const sidebar = { querySelector: (selector) => ({ '#settings-links': links, '#settings-search': search })[selector] };
+  const flags = { ...desktop, recentAgents: new Set(['openrouter']), agentsAvailability: {} };
+  const agents = { kimi: { installed: true, loggedIn: false }, antigravity: { installed: false } };
+  const settings = { has_api_key: true };
+  const nav = settingsNavigation(sidebar, { getContext: () => ({ route: { page: 'general' }, flags, agents, settings }) });
+  nav.draw();
+  const pages = [...links.innerHTML.matchAll(/href="#\/settings\/([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(pages.sort(), Object.keys(SETTINGS_PAGES).filter((page) => settingsAvailable(SETTINGS_PAGES[page], flags)).sort());
+  const [first, other] = links.innerHTML.split('id="settings-agents"');
+  for (const page of ['general', 'limits', 'task-levels', 'kimi', 'claude', 'openrouter']) assert.ok(first.includes('#/settings/' + page));
+  assert.match(other, /More agents[\s\S]*#\/settings\/antigravity[\s\S]*>More<\/summary>[\s\S]*#\/settings\/backup/);
+  flags.agentsAvailability.antigravity = { available: false, reason: 'usage' };
+  agents.codex = { error: true };
+  flags.counts = { openai: 1 };
+  nav.draw();
+  assert.doesNotMatch(links.innerHTML, /More agents/);
+  search.value = 'restore from a backup';
+  nav.draw();
+  assert.match(links.innerHTML, /href="#\/settings\/backup\/restore"/);
+  assert.doesNotMatch(links.innerHTML, /<details/);
+});
+
+test('Settings remembers explicit More changes and leaves the preference alone on deep links', (t) => {
+  const values = new Map();
+  globalThis.document = { activeElement: null };
+  globalThis.localStorage = { getItem: (key) => values.get(key), setItem: (key, value) => values.set(key, value) };
+  t.after(() => { delete globalThis.document; delete globalThis.localStorage; });
+  function visit(page) {
+    const more = {
+      isConnected: true, querySelector: () => page === 'backup',
+      addEventListener(event, fn) { this[event] = fn; },
+    };
+    const elements = { '#settings-links': { contains: () => false }, '#settings-search': { value: '' }, '#settings-more': more };
+    const sidebar = { querySelector: (selector) => elements[selector] };
+    settingsNavigation(sidebar, { getContext: () => ({ route: { page }, flags: desktop }) }).draw();
+    more.toggle();
+    return more;
+  }
+  assert.equal(visit('backup').open, true);
+  const closed = visit('general');
+  assert.equal(closed.open, false);
+  closed.open = true;
+  closed.toggle();
+  const restored = visit('general');
+  assert.equal(restored.open, true);
+  restored.open = false;
+  restored.toggle();
+  assert.equal(visit('general').open, false);
 });

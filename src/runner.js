@@ -1396,6 +1396,7 @@ export function recoverInterruptedRuns() {
       setProjectFields(project.id, failureFields(project, error, run.session_id));
       return holdWaiting.run(HELD_FAILED, run.project_id).changes;
     });
+    emit('run-updated', { projectId: run.project_id, runId: run.id, status: 'failed' });
     if (held) queueChanged(run.project_id);
     // feat/idle-projects: the interrupted work could not go on; the project is idle.
     noteIfIdle(run.project_id);

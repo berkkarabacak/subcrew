@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { agentStatusHtml, newProjectFormHtml, wireLevelPicker } from '../public/js/newProject.js';
+import { agentStatusHtml, groupProjectAgents, newProjectFormHtml, wireLevelPicker, wireProjectOptions } from '../public/js/newProject.js';
+import { moreAgentIds } from '../public/js/agents.js';
 import { openRouterProviderHtml } from '../public/js/openrouter.js';
 import { parseTaskLevels } from '../public/js/taskLevels.js';
 
@@ -144,4 +145,55 @@ test('OpenRouter provider preference offers the four choices and is shared by Ne
   assert.match(openRouterProviderHtml('unknown'), /<option value="automatic" selected>/);
   assert.match(appSource, /openRouterModelHtml\(project\.model \|\| ''\) \+ openRouterProviderHtml\(project\.provider_sort\)/);
   assert.match(appSource, /provider_sort: form\.provider_sort\?\.value/);
+});
+
+test('agent grouping follows sign-ins, saved keys and the 30-day usage totals', () => {
+  const agents = { kimi: { loggedIn: true, outOfUsage: true }, codex: { installed: true, loggedIn: false } };
+  const settings = { openai_key_masked: 'set' };
+  const recent = new Set(['codex', 'claude']);
+  assert.deepEqual([...moreAgentIds(settings, agents, recent)], ['antigravity', 'openrouter']);
+  assert.deepEqual([...moreAgentIds({}, {}, recent)], [], 'all agents appear before setup');
+  assert.deepEqual([...moreAgentIds(settings, agents, null)], [], 'a failed report hides nothing');
+  assert.deepEqual([...moreAgentIds({}, { openrouter: { ready: true } }, new Set())],
+    ['codex', 'kimi', 'antigravity', 'openai', 'claude']);
+});
+
+test('More options leaves the basics visible and opens before browser validation focuses a field', () => {
+  const html = newProjectFormHtml({});
+  const [before, inside] = html.split('<details class="advanced new-project-more">');
+  for (const field of ['name', 'brief', 'task_level', 'agent']) assert.ok(before.includes('name="' + field + '"'));
+  assert.match(before, /<summary>More agents<\/summary>/);
+  for (const field of ['folder', 'repo', 'turn_limit', 'max_minutes', 'budget_usd', 'enabled', 'task_prompt']) {
+    assert.ok(inside.split('</details>')[0].includes('name="' + field + '"'));
+  }
+  const options = { open: false, addEventListener(type, fn, capture) {
+    assert.equal(type, 'invalid');
+    assert.equal(capture, true);
+    this.invalid = fn;
+  } };
+  const showError = wireProjectOptions({ querySelector: () => options });
+  assert.equal(options.open, false);
+  options.invalid();
+  assert.equal(options.open, true);
+  options.open = false;
+  showError();
+  assert.equal(options.open, true);
+});
+
+test('late usage results keep the chosen agent visible and preserve the original cards', (t) => {
+  const cards = ['codex', 'kimi', 'openai'].map((agentCard) => ({ dataset: { agentCard } }));
+  const moved = [];
+  const fold = {
+    hidden: true, open: false, contains: () => false,
+    querySelector: (selector) => selector === '.new-project-agents'
+      ? { append: (card) => moved.push(card) } : moved.includes(cards[1]),
+  };
+  const form = { querySelector: () => fold, querySelectorAll: () => cards };
+  globalThis.document = { activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  groupProjectAgents(form, {}, { codex: { loggedIn: true } }, new Set(['openai']));
+  assert.deepEqual(moved, [cards[1]]);
+  assert.equal(moved[0], cards[1]);
+  assert.equal(fold.hidden, false);
+  assert.equal(fold.open, true);
 });

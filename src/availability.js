@@ -196,6 +196,17 @@ export function agentCandidateReady(agent, now = Date.now()) {
   });
 }
 
+// For alerts, unknown is different from a confirmed sign-out. Do not
+// report a missing program or a slow status check as a lost sign-in.
+export function agentSignedIn(agent) {
+  if (agent === 'claude' || agent === 'openrouter') return true; // key checked separately
+  const states = agent === 'openai' ? [peekOpenAiStatus()]
+    : accountsFor(agent).map(account => STATUS[agent].peek(extraAccountHome(account)));
+  if (states.some(s => s?.loggedIn)) return true;
+  if (!states.length || states.some(s => !s?.installed || /did not respond|could not be checked/i.test(s.message))) return null;
+  return false;
+}
+
 const lastRefresh = new Map();
 /**
  * Starts a background status check for subscription agents whose cached status is missing or older than 10 minutes,

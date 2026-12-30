@@ -1,4 +1,5 @@
 import { $, $$, api, attempt, confirmModal, esc, fmtCost, fmtTime, timeAgo, toast } from './util.js';
+import { alertsPage, wireAlerts } from './alerts.js';
 import { SETTINGS_PAGES } from './settingsCatalog.js';
 import { appearanceControl, commandBox, instantRow, numberControl, pageRow, settingRow, settingsSection, switchControl, wireCopyButtons, wireInstantSettings } from './settingsUi.js';
 // feat/idle-projects
@@ -489,6 +490,7 @@ function wireHelp(root, { shutdown, onRows }) {
 
 const pages = {
   general: generalPage,
+  alerts: alertsPage,
   limits: limitsPage,
   'task-levels': taskLevelsPage,
   chatgpt: (context) => subscriptionSettingsHtml('chatgpt', context),
@@ -550,6 +552,7 @@ export function wireSettingsPage(root, page, context) {
       wireOpenRouterSettings($('#openrouter-settings', root), { masked: settings.openrouter_key_masked, onChange: context.onOpenRouterKeyChanged });
     }
   }
+  if (page === 'alerts') wireAlerts(root);
   if (page === 'picture-jobs') wirePictures(root);
   if (page === 'github') wireGitHubToken(root, { masked: settings.github_token_masked, onChange: refresh });
   if (page === 'claude-code') {
