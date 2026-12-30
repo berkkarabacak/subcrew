@@ -935,7 +935,11 @@ async function executeRun(project, runId, ctx, initialLog) {
 
     // Claude gets the standing rules through its system prompt and ChatGPT as developer instructions; Kimi has no such
     // channel, so they lead the first prompt of a session (and every scheduled prompt, as before).
-    const systemAppend = chat ? CHAT_SYSTEM_APPEND : SYSTEM_APPEND;
+    const saveTokens = getSetting('save_tokens');
+    let systemAppend = chat ? CHAT_SYSTEM_APPEND : SYSTEM_APPEND;
+    if (saveTokens && ['codex', 'openai', 'kimi'].includes(project.agent)) {
+      systemAppend += '- Record key decisions in /memories/decisions.md as you make them. After compaction, check the current task, brief and latest decisions. Use current_task to recover missing context.\n';
+    }
     const kimiRules = `${systemAppend.trim()}\n${KIMI_RULES}\n\n`;
     let followUpSent = false;
     // Between turns: first hand over messages the owner typed meanwhile, then make sure progress was recorded.
@@ -998,7 +1002,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       log('prompt', prompt);
       steps.agentStart(); // feat/activity-log
       r = await unlessAbandoned(ADAPTERS[project.agent]({
-        ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd }, prompt, freshPrompt,
+        ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd, saveTokens }, prompt, freshPrompt,
         freshPromptForTurn: () => buildFreshPrompt(getProject(projectId) ?? fresh),
         resumeId, runId, log, memoryWritten, onTurnEnd: steps.countTurns(onTurnEnd), systemAppend, home: account ? extraAccountHome(account) : undefined,
         steps, usageBaseline: sessionUsageOf(fresh), // feat/activity-log

@@ -4,7 +4,7 @@ import { AGENTS } from './agents.js';
 // feat/idle-projects: the "Idle projects" section.
 import { idleProjectsHtml, loadIdleProjects, wireIdleProjects } from './idle.js';
 // feat/activity-log: How the work went, Day by day and Slowest steps.
-import { usageTime, workHtml, daysHtml, slowestHtml, historyDaysFor, activityProblemHtml } from './activity.js';
+import { usageTime, workHtml, daysHtml, slowestHtml, historyDaysFor, activityProblemHtml, tokenCount, tokenFacts } from './activity.js';
 
 let timer = null;
 const PERIODS = [['today', 'Today'], ['7days', '7 days'], ['30days', '30 days']];
@@ -49,19 +49,23 @@ function peopleHtml(rows) {
     (row) => `<div class="run-card">${cardTop(`<b>${esc(row.started_by_label)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([`Time ${esc(usageDuration(row.total_ms))}`, `Cost ${cost(row.cost_usd)}`])}</div>`);
 }
 
+const tokenLine = (row) => tokenFacts(row).map(([label, value]) => `${label} ${value}`).join(' · ');
+
 function agentsHtml(rows) {
   const order = new Map(AGENTS.map(({ id }, index) => [id, index]));
   const rank = (agent) => order.get(agent) ?? AGENTS.length;
   const sorted = rows.toSorted((a, b) => rank(a.agent) - rank(b.agent));
-  return tableHtml('By agent', ['Agent / model', 'Sessions', 'Total time', 'Cost'], sorted,
-    (row) => [`${agentBadge(row.agent)}${account(row)}<div class="muted small">${esc(model(row))}</div>`, row.sessions, esc(usageDuration(row.total_ms)), agentCost(row)],
-    (row) => `<div class="run-card">${cardTop(`<b>${agentAccount(row)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([esc(model(row)), `Time ${esc(usageDuration(row.total_ms))}`, `Cost ${agentCost(row)}`])}</div>`);
+  return tableHtml('By agent', ['Agent / model', 'Sessions', 'Total time', 'Cost', 'Recorded tokens'], sorted,
+    (row) => [`${agentBadge(row.agent)}${account(row)}<div class="muted small">${esc(model(row))}</div>`, row.sessions, esc(usageDuration(row.total_ms)), agentCost(row), tokenLine(row)],
+    (row) => `<div class="run-card">${cardTop(`<b>${agentAccount(row)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([esc(model(row)), `Time ${esc(usageDuration(row.total_ms))}`, `Cost ${agentCost(row)}`, tokenLine(row)])}</div>`);
 }
 
 function projectsHtml(rows) {
-  return tableHtml('By project', ['Project', 'Sessions', 'Total time', 'Cost', 'Last used'], rows,
-    (row) => [`<a href="#/project/${row.project_id}">${esc(row.project)}</a>`, row.sessions, esc(usageDuration(row.total_ms)), cost(row.cost_usd), esc(timeAgo(row.last_used))],
-    (row) => `<a class="run-card clickable" href="#/project/${row.project_id}">${cardTop(`<b>${esc(row.project)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([`Time ${esc(usageDuration(row.total_ms))}`, `Cost ${cost(row.cost_usd)}`, `Last used ${esc(timeAgo(row.last_used))}`])}</a>`);
+  const average = (row) => tokenCount(row.tokens_per_session) + (row.measured_sessions && row.measured_sessions < row.finished_sessions
+    ? ` (${row.measured_sessions} of ${row.finished_sessions} recorded)` : '');
+  return tableHtml('By project', ['Project', 'Sessions', 'Total time', 'Cost', 'Tokens per finished session', 'Last used'], rows,
+    (row) => [`<a href="#/project/${row.project_id}">${esc(row.project)}</a>`, row.sessions, esc(usageDuration(row.total_ms)), cost(row.cost_usd), average(row), esc(timeAgo(row.last_used))],
+    (row) => `<a class="run-card clickable" href="#/project/${row.project_id}">${cardTop(`<b>${esc(row.project)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([`Time ${esc(usageDuration(row.total_ms))}`, `Cost ${cost(row.cost_usd)}`, `Tokens per finished session ${average(row)}`, `Last used ${esc(timeAgo(row.last_used))}`])}</a>`);
 }
 
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -77,7 +81,7 @@ function latestHtml(rows) {
       return [
         esc(fmtTime(row.started_at)),
         `<a href="#/project/${row.project_id}">${esc(row.project)}</a>`,
-        href ? `<a href="${href}">${esc(chatTitle(row.chat))}</a>` : esc(chatTitle(row.chat)),
+        (href ? `<a href="${href}">${esc(chatTitle(row.chat))}</a>` : esc(chatTitle(row.chat))) + `<div class="muted small">${tokenLine(row)}</div>`,
         esc(row.started_by_label),
         `${agentAccount(row)}<div class="muted small">${esc(model(row))}</div>`,
         esc(usageDuration(row.duration_ms)),
@@ -90,6 +94,7 @@ function latestHtml(rows) {
       const content = `${cardTop(`<b>${esc(row.project)}</b>`, statusChip(row.status))}${cardDetails([
         esc(chatTitle(row.chat)), esc(fmtTime(row.started_at)), `Started by ${esc(row.started_by_label)}`,
         `${agentAccount(row)} · ${esc(model(row))}`, `Duration ${esc(usageDuration(row.duration_ms))}`,
+        tokenLine(row),
         row.cost_usd == null && row.agent !== 'antigravity' ? null : `Cost ${agentCost(row)}`,
       ])}`;
       return href ? `<a class="run-card clickable" href="${href}">${content}</a>` : `<div class="run-card">${content}</div>`;

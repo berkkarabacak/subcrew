@@ -26,7 +26,7 @@ const { listAccessTokens, revokeAccessToken } = await import('../src/auth.js');
 const { activityReport, dayKey } = await import('../src/dailyStats.js');
 const {
   usageTime, workHtml, daysHtml, slowestHtml, dayLabel, failuresText, historyDaysFor, activityProblemHtml,
-  runTimingHtml, runLogLineHtml, runWaited, runTools, stepTimesOf, clockTime,
+  runTimingHtml, runLogLineHtml, runWaited, runTools, stepTimesOf, clockTime, tokenFacts,
 } = await import('../public/js/activity.js');
 
 function make(name, agent, model) {
@@ -232,6 +232,37 @@ test('Working now includes active and queued-only projects with their sender, mo
   assert.equal(usageReport('today').working_now.find((row) => row.project_id === defaults.id).model, 'claude-sonnet-5-5');
 });
 
+test('Usage pairs measured counts, excludes unfinished sessions from the project average and shows unknowns', async () => {
+  const p = make('Meter', 'codex', 'meter-model');
+  const at = new Date(Date.now() - 1000).toISOString();
+  const record = (steps, input, cached, output, status = 'success') => {
+    const id = addRun(p, at, { status });
+    db.prepare('UPDATE runs SET turns = ?, input_tokens = ?, cached_tokens = ?, output_tokens = ? WHERE id = ?')
+      .run(steps, input, cached, output, id);
+    return id;
+  };
+  const id = record(2, 400000, 396000, 1000);
+  record(8, 600000, 0, 3000, 'failed');
+  record(0, 100, null, null);
+  record(9, null, null, null);
+  record(1, null, null, null, 'running');
+  record(10, 100, 50, 20, 'skipped');
+  const { json } = await call('/api/usage?period=7days');
+  const group = project(json, p.id);
+  assert.deepEqual([group.tokens_per_session, group.measured_sessions, group.finished_sessions], [502000, 2, 4]);
+  const agent = json.by_agent.find(row => row.model === 'meter-model');
+  assert.deepEqual(tokenFacts(agent).map(([, value]) => value), ['100,000', '39.6%', '4,000']);
+  const session = json.latest.find(row => row.id === id);
+  assert.deepEqual(tokenFacts(session).map(([, value]) => value), ['200,000', '99%', '1,000']);
+  const html = runTimingHtml((await call(`/api/runs/${id}`)).json);
+  for (const [label, value] of tokenFacts(session)) assert.ok(html.includes(`<dt>${label}</dt><dd>${value}</dd>`));
+  assert.equal(project(json, beta.id).tokens_per_session, null);
+  for (const row of [json.by_agent.find(row => row.agent === 'kimi'), { turns: 0, input_tokens: 0 }]) {
+    assert.deepEqual(tokenFacts(row).map(([, value]) => value), ['unknown', 'unknown', 'unknown']);
+  }
+  assert.deepEqual(tokenFacts({ turns: 2, input_tokens: 20, cached_tokens: 0, output_tokens: 0 }).map(([, value]) => value), ['10', '0%', '0']);
+});
+
 test('Latest sessions is capped at the newest 50', () => {
   const at = new Date().toISOString();
   let newest = null;
@@ -383,7 +414,7 @@ test('a session page has a timing header, clock times and step durations; the Ru
   assert.ok(longest.indexOf('npm run build') < longest.indexOf('npm test') && longest.indexOf('npm test') < longest.indexOf('Edit src/app.js'));
   assert.doesNotMatch(longest, /README/, 'a step a restart cut off is not a longest step');
   assert.match(runTimingHtml({ status: 'running', steps: [] }), /<dt>Total<\/dt><dd>Still working<\/dd>/);
-  assert.equal(runTimingHtml({ status: 'success', duration_ms: null, steps: [] }), '');
+  assert.match(runTimingHtml({ status: 'success', duration_ms: null, steps: [] }), /<dt>Output tokens<\/dt><dd>unknown<\/dd>/);
 
   const steps = stepTimesOf(run);
   const line = runLogLineHtml(run.logs[1], steps.get(2));

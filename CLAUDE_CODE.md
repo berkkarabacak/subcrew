@@ -176,7 +176,7 @@ You can override the model or effort in your call. Give `agent` instead of `leve
 
 ### What each agent has left, and which one to use
 
-Read `status` before you choose. Each agent has `credits`:
+Read `status` before you choose. The compact response lists remaining `credits` for each agent. Add `detail: true` to see the `source` of each reading and `why` the app recommended or skipped an agent.
 
 | Field | Meaning |
 |---|---|
@@ -191,13 +191,13 @@ Kimi and Antigravity tell nothing about what is left. The app counts their steps
 limit from the steps done between a refill and the next time they ran out. Until it has seen one such cycle the
 answer is `unknown` (`source` says "Learning: …"). Never treat an estimate as exact.
 
-Each level in `task_levels` has `suggested_order`: the agents to use now, best first, each with `why` in plain words.
+Each level in `task_levels` lists agents in `suggested_order`, best first.
 
 - Subscriptions come first. Among them, the one that refills soonest with plenty left (30% or more) is at the top:
   use it before it refills. Then the ones whose share is not known, then those with little left.
 - Paid agents come after, most dollars left first, and only while under their cap.
 - Agents with less than 10% left (estimates count too), agents that are out, and agents that are not set up are not
-  suggested; `not_suggested` says why.
+  suggested. Find them in `not_suggested`.
 - The suggestion is advice. It never changes the owner's task levels or backups: `create_project` with only a
   `level` still uses those.
 - `create_project` with `"agent": "suggested"` and a `level` (default `medium`) takes the top subscription in the
@@ -209,17 +209,17 @@ Each level in `task_levels` has `suggested_order`: the agents to use now, best f
   an agent is out (below). To use another agent, start a new project, or a new chat (`new_chat`) in a project made for
   that agent.
 
-Example (compact `status`, shortened):
+Here is part of a detailed `status` response.
 
 ```json
 {
-  "codex": { "ready": true, "available": true, "default_model": "gpt-5.6-sol", "model_count": 4,
+  "codex": { "ready": true, "available": true, "default_model": "gpt-5.6-sol",
     "credits": { "kind": "subscription", "left_percent": 64, "resets_at": "2026-12-10T09:24:00.000Z", "confidence": "reported",
       "source": "Codex CLI reported 12 min ago (weekly 36% used).", "updated_at": "2026-12-09T09:48:00.000Z" } },
-  "kimi": { "ready": true, "available": true, "model_count": 2,
+  "kimi": { "ready": true, "available": true,
     "credits": { "kind": "subscription", "left_percent": 75, "confidence": "estimate",
       "source": "Estimated from its past limits: about 200 steps from a refill to running out (1 time), 50 steps used since it refilled (…)." } },
-  "openrouter": { "ready": true, "available": true, "model_count": 412,
+  "openrouter": { "ready": true, "available": true,
     "credits": { "kind": "paid", "left_percent": 42.5, "left_usd": 8.5, "cap_usd": 20, "confidence": "exact",
       "source": "The OpenRouter key's own limit has $8.50 left, less than the monthly cap allows." } },
   "task_levels": { "medium": { "agent": "codex", "backup": "kimi", "ready": true, "suggested_order": [
@@ -228,7 +228,7 @@ Example (compact `status`, shortened):
     { "agent": "antigravity", "why": "Subscription (no per-use cost); how much is left is not known yet.", "confidence": "unknown" },
     { "agent": "openrouter", "why": "Paid per use: $8.50 left on the OpenRouter key's own limit.", "left_percent": 42.5, "left_usd": 8.5, "confidence": "exact" } ] } },
   "not_suggested": [ { "agent": "claude", "why": "Claude has no API key." } ],
-  "working_now": [], "projects_on_stand_in": [], "projects": 12, "idle_projects_count": 3
+  "working_now": [], "projects_on_stand_in": [], "projects": 12
 }
 ```
 
@@ -289,14 +289,14 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|
 | `agent_links` | Manage full owner links with an owner script token or write grant. See [Agent links](#agent-links). | `action` (`create`, `list`, `delete`), `name` for create, `id` for delete |
-| `status` | What each agent has left (`credits`), the suggested agents per task level (`suggested_order`, `not_suggested`), task levels, agent readiness and default model, which agents are out of usage or credit (and until when), projects another agent works on, who is working, and how many projects have nothing to do. Compact by default; `detail: true` adds every model list, monthly spending and caps, the idle projects (`idle_projects`), `keep_going` and the stuck check; `models: true` adds only the model lists | [`detail`, `models`] |
+| `status` | What each agent has left (`credits`), the suggested agents per task level (`suggested_order`, `not_suggested`), task levels, agent readiness and default model, which agents are out of usage or credit (and until when), projects another agent works on, who is working, and how many projects have nothing to do. Use `detail: true` for credit sources, ranking reasons, start times, models, spending, `idle_projects`, `keep_going` and the stuck check. Use `models: true` for model lists alone. | [`detail`, `models`] |
 | `activity` | How the agents spent their time, day by day for up to 90 days: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. With a `project`, its idle time counts on days it worked or worked in the week before, and on every day it has keep going on. `availability` gives each agent's state now (as in `status`: `available`, `unavailable_reason`, `available_again_at`, `takes_new_work_instead`) and its time out in the period: `out_hours`, `times_out`, `out_hours_by_reason` (`usage`, `credit`, `refused`, `cap`) and `stood_in` (how often it took over another agent's project). Tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time, so the shares overlap. Only reads | [`period` (`today`/`7d`/`30d`/`90d`, default `7d`), `project`, `agent`] |
 | `list_projects` | Project IDs, names, agents (and their own agent while another stands in), OpenRouter models, queues, schedules, last sessions (with `ended_at`), and for an idle project `idle_since`, `idle_reason` and `open_plan_steps` | none |
 | `get_project` | Agent, folder, limits, plan steps, queue, recent conversations, and since when and why it is idle, for one project | `project` |
 | `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`openai`/`claude`/`openrouter`, or `suggested` for the top subscription in the level's `suggested_order`; with `allow_paid: true` a paid agent may be taken), [`allow_paid`, `schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
-| `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
-| `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat`), [`wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
-| `wait_for_reply` | Follows one or more tickets, or waits until a project's agent has nothing left to do | `ticket`, `tickets` (up to 10) or `project`, [`wait_seconds`, `wait_for` for a ticket list (default `"any"`)] |
+| `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`, `detail`] |
+| `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat`), [`detail`, `wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
+| `wait_for_reply` | Follows one or more tickets, or waits until a project's agent has nothing left to do | `ticket`, `tickets` (up to 10) or `project`, [`detail`, `wait_seconds`, `wait_for` for a ticket list (default `"any"`)] |
 | `wait_for_idle` | Waits until one of the projects becomes idle (nothing runs, nothing waits for its turn), so you can give it its next job. Returns at once when none of them is working. Answers `checked_at`, `became_idle`, `still_working` and `already_idle` | [`projects` (up to 20; default: the ones you worked with in the last 7 days), `since` (the previous answer's `checked_at`), `wait_seconds`, `include_already_idle` (default false)] |
 | `get_conversation` | The messages of a conversation, session by session, with outcome, cost and changed files | `project`, [`conversation_id`, `last_sessions` (default 5)] |
 | `files` | `list`: the project's files (no `node_modules`, `.git` and similar). `read`: one text file, at most 256 KB | `project`, `action`, [`path`] |
@@ -321,6 +321,10 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 
 ### What a reply looks like
 
+`send_message`, `send_to_projects` and `wait_for_reply` return short answers by default. In a finished `session`, look for `test_outcome` (`passed`, `failed`, `unknown` or null if no test was seen), `earlier_tests_failed`, `changed_count`, `github.pull_request` when available, and `input_tokens`, `cached_tokens` and `output_tokens`. Null means unreported. Cached tokens are included in input.
+
+Pass `detail: true` at the top level, including for a batch, to add `files_changed`, `duration_seconds`, `timing`, `steps`, `started_by`, paid `cost_usd`, and message details such as `earlier_messages` and `notes`. You can request details later with the same ticket. `run_now` keeps its detailed answer.
+
 `send_message`, `wait_for_reply` and `run_now` answer with a `status`. An answer about a message or a session names its
 `ticket`, also when it is final. When the agent runs out in the middle of a request and another agent finishes it, a call
 that is still waiting follows it: its answer is the other agent's reply (or `waiting_for_agent`), not the first
@@ -328,7 +332,7 @@ agent's `limit_reached`.
 
 | `status` | Meaning | What to do |
 |---|---|---|
-| `done` | The agent replied. `reply` holds its final message: what it said after its last step (a progress note after it does not count). When it said more while it worked, `earlier_messages` counts those messages and `get_conversation` shows them. `session` holds the outcome: `files_changed`, `steps`, `cost_usd` (Claude), `error`, `end_reason` (why it ended, such as `success`, `step_limit`, `time_limit`, `stuck`, `usage_limit` or `credit`: the agent ran out of credit, and another agent may take the work) and `timing` (seconds spent on setup, tools, thinking, the model, tests, and waiting in the queue; the parts nest: tests are part of the tool time and thinking is part of the model time, and tools + model = the agent's time). | Read it. If `session.status` is `still running`, the agent is finishing something (a progress note, or the next queued message); nothing to do. |
+| `done` | `reply` holds the final message. `session.status` shows whether the session has ended. | Check the outcome and any `session.next`. Use `get_conversation` for earlier messages. |
 | `working` | Not done within `wait_seconds`. `latest_message` and `tool_calls_so_far` show progress; the whole reply comes with `done`. | `wait_for_reply` with the `ticket`. |
 | `queued` | The message waits behind others (`position_in_queue`). | `wait_for_reply` with the `ticket`. |
 | `held` | The queued message was held after a stop or a failure. | `queue` with `send_held` (and `item_id`), then `wait_for_reply` with the same ticket. |
@@ -336,7 +340,7 @@ agent's `limit_reached`.
 | `waiting` | (`run_now`) No agent can do a session now. Nothing was started, and it does not start by itself. | Call `run_now` again after `until`. |
 | `stopped`, `failed`, `limit_reached` | The session ended before the reply was complete. `session.error` says why. | See section 7. |
 | `removed` | Taken out of the queue (by someone in the app, or with `queue`) before the agent got it. | Send it again if it is still wanted. |
-| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply` (its final message, like `reply`), `session`. When another agent did that last session, `agent` and `note` say so, as in a reply. `held_messages` counts messages held after a stop or a failure; `waiting_for_agent` counts messages that wait for an agent to be back (they start by themselves, and `note` says so). | Continue. Never send the waiting ones again. |
+| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do. Read `last_reply` and `session`. Add `detail: true` for `last_message`. When another agent did that last session, `agent` and `note` say so, as in a reply. `held_messages` counts messages held after a stop or a failure; `waiting_for_agent` counts messages that wait for an agent to be back (they start by themselves, and `note` says so). | Continue. Never send the waiting ones again. |
 | `gone`, `unknown` | The project was deleted, or the message cannot be found. | `list_projects`, `get_conversation`. |
 
 `send_to_projects` and `wait_for_reply` with `tickets` return a `results` array in input order. Each known ticket
@@ -346,15 +350,15 @@ not be sent or a ticket that was not found has an `error` field. `still_waiting`
 queued tickets (and those waiting for their agent). Pass that array as `tickets` in the next call. A batch call that
 sends messages does not keep waiting for `waiting_for_agent` tickets alone.
 
-A finished reply, from a real session:
+Here is a short finished reply.
 
 ```json
 {
   "project": "MCP Test", "project_id": 3, "ticket": "t_8a41c27e90", "status": "done",
   "reply": "Created `hello.html` with:\n\n<h1>Hello from the sub-agent</h1>\n\nVerified the file contains exactly the requested heading.",
-  "tool_calls": 7,
-  "session": { "id": 26, "status": "done", "conversation_id": 26, "duration_seconds": 69, "steps": 7,
-               "files_changed": { "added": ["hello.html"] } }
+  "session": { "id": 26, "status": "done", "conversation_id": 26, "end_reason": "success",
+               "test_outcome": null, "earlier_tests_failed": false, "changed_count": 1,
+               "input_tokens": 32000, "cached_tokens": 24000, "output_tokens": 485 }
 }
 ```
 
@@ -582,10 +586,10 @@ create_project    { "name": "Bakery landing page", "level": "easy",
                     "brief": "A one-page landing page for a small bakery: name, opening hours, address, three best-selling breads. Plain HTML and CSS in index.html and style.css, no frameworks. Done when the page looks good on phones and desktops." }
                   → { "created": true, "id": 7, "level": "easy", "agent": "kimi", ... }
 send_message      { "project": 7, "message": "Build the page now. Reply with the files you created and anything you assumed." }
-                  → { "status": "done", "reply": "Created index.html and style.css ...", "session": { "id": 41, "files_changed": { "added": ["index.html", "style.css"] } } }
+                  → { "status": "done", "reply": "Created index.html and style.css ...", "session": { "id": 41, "changed_count": 2, ... } }
 files             { "project": 7, "action": "read", "path": "index.html" }
 send_message      { "project": 7, "message": "Change the headline to 'Fresh bread every morning' and keep everything else. Reply in one sentence." }
                   → { "status": "done", "reply": "Changed the headline in index.html.", "session": { "id": 42, "conversation_id": 41, ... } }
 ```
 
-Then tell the user what was built, where the files are, and what it cost. Claude, OpenRouter and OpenAI API sessions show `cost_usd` (an estimate for OpenAI API). ChatGPT, Kimi and Antigravity use their named account's quota.
+Then tell the user what was built, where the files are, and what it cost. With `detail: true`, Claude, OpenRouter and OpenAI API sessions show `cost_usd` (an estimate for OpenAI API). ChatGPT, Kimi and Antigravity use their named account's quota.

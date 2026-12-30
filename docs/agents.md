@@ -69,6 +69,10 @@ Subcrew tries to save a restore point before each session. It keeps the last fiv
 
 Each session defaults to **50 steps and 60 minutes**. Claude, OpenRouter and OpenAI API also default to **$5 per session**. Set limits in Settings or per project. Zero removes that limit.
 
+**Save tokens** is on by default under **Settings → Runs and limits**. ChatGPT and OpenAI API keep about 6,000 tokens per tool result and start summarizing history at about 110,000 tokens. Kimi summarizes at 60% of the model's context or earlier if it needs room to reply. OpenRouter can drop older tool results sooner while keeping the latest three. Claude and Antigravity keep their usual context settings.
+
+Summaries can omit details. ChatGPT, OpenAI API and Kimi can retrieve the current task and project memory again while working. To compare similar work before and after a change, check [Usage](using-it.md#the-start-page).
+
 A stuck agent stops even with limits off. By default this happens after 30 minutes without signs of work or 25 identical steps with the same result in a row. You can change or disable these checks in Settings. Changes stay in the folder. Send a message to continue.
 
 Monthly caps default to **$100 for Claude**, **$20 for OpenRouter** and **$50 for OpenAI API**. Each cap blocks new sessions on that agent until next month. OpenRouter checks between requests. OpenAI API checks after each Codex turn. Work in progress can exceed the cap.

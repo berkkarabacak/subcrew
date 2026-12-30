@@ -40,13 +40,17 @@ On **Home**, write a request, choose a project and press **Enter** to start a ne
 - The **agents pill** at the top of every page shows live work and plan progress. Open it and select an agent to go to its chat.
 - **Your chats** lists conversations across all projects.
 
-Open **Usage** for sessions, time and costs.
+Open **Usage** for sessions, time, costs and tokens. **By agent** and **Latest sessions** show input tokens per step, the percentage of input served from cache and output tokens. Select a session to see those figures alongside its steps.
+
+**By project** shows average input plus output tokens per finished session in the selected period. Cached input counts once. The average excludes sessions with missing readings and shows how many had both numbers. **Unknown** means the agent did not report a number or there was no step or input to divide by.
 
 ## Finding a setting
 
 **Settings** starts with **General**, **Runs and limits**, **Task levels** and, when available, **Your account** and **Alerts**. Open **More** for the rest. The browser remembers if you left it open. Pages with errors and agents needing sign-in stay visible.
 
 **Search settings** includes folded pages. Press **Enter** for the first match or **Escape** to clear. Use **Tab** to reach **More** or **More agents** and **Space** to expand it.
+
+**Settings → Runs and limits → Save tokens** starts on. It shortens long tool results or reduces older chat history for [supported agents](agents.md#limits-and-costs). Turn it off to use their usual limits from the next session. All agents are asked to search first, keep output short and run focused tests before one final full suite.
 
 ## Everyday work
 

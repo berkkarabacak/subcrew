@@ -243,6 +243,9 @@ test('projects, sessions, limits and Usage match their existing read models', as
   for (const period of ['today', '7d', '30d']) {
     const usage = (await v1(`/api/v1/usage?period=${period}`)).json;
     assert.equal(usage.period, period);
+    assert.ok(usage.by_agent.every(row => !('cached_share' in row)));
+    assert.ok(usage.by_project.every(row => !('measured_sessions' in row)));
+    assert.ok(usage.latest.every(row => !('turns' in row)));
     for (const key of ['period_start', 'working_now', 'by_person', 'by_agent', 'by_project', 'latest']) assert.ok(key in usage);
   }
 });

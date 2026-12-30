@@ -15,6 +15,10 @@ The app starts the native binary from the global `@openai/codex` package. Stop a
 - Each launch sets options with `-c`. Sandbox and approvals are off. Login lives in a file under the private home. Codex memories, history, update checks, connected ChatGPT apps, plugins, computer use and browser use are disabled. Codex ignores unfamiliar options across versions.
 - Readiness uses `codex app-server` with `account/read` and `model/list`. It uses no quota and falls back to `codex login status`.
 
+With **Save tokens** enabled, both `exec` and `exec resume` get two integer overrides from the [Codex 0.180.0 schema](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/config.schema.json). `tool_output_token_limit=6000` budgets tool output kept in context. The command can still produce more text in its log. `model_auto_compact_token_limit=110000` triggers history compaction. These apply to OpenAI API sessions too. Picture jobs and sign-in checks omit them.
+
+In a dry run with a local Responses endpoint, a 15,001-token command result was shortened on both paths. A simulated 111,111-token input triggered compaction and the next request still contained the sample brief, task and decisions. [Codex limits what it carries forward](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/compact_remote_v2.rs). The run's read-only `agent_memory.current_task` tool can rebuild the current prompt with live memory and recent decisions in short pages. This also covers queued turns and Kimi. The tool expires with the run.
+
 ## OpenAI API
 
 `src/agents/openai.js` uses that adapter with `apiKey: true`. The separate home is `data/codex-api` or `RUNNER_CODEX_API_HOME`. Saving a key checks `GET /v1/models` before `codex login --with-api-key`. The key travels only on stdin.
@@ -31,13 +35,13 @@ The Agent SDK runs in-process with streaming input. Stop and time limits interru
 
 The [Chat Completions API](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion) uses file and shell tools, project memory and the latest session saved locally. OpenRouter’s [Claude SDK integration](https://openrouter.ai/docs/guides/coding-agents/claude-code-integration) only guarantees compatibility with Anthropic’s first-party provider.
 
-Near the context limit, the app shortens older tool output. If needed, a new session starts with project memory. Costs come from the stream or a generation lookup if missing. Temporary errors get up to three retries. Stop cancels a retry wait. See [usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-accounting).
+The app caps tool results at 24,000 characters. With **Save tokens**, it starts replacing older results at about 110,000 tokens or the normal history limit, whichever comes first. The last three results and all user and assistant messages stay. Only the normal model limit can trigger a fresh session with project memory. Costs come from the stream or a generation lookup if missing. Temporary errors get up to three retries. Stop cancels a retry wait. See [usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-accounting).
 
 ## Kimi
 
 `src/agents/kimi.js` starts `kimi acp` using Agent Client Protocol over stdio in Never Ask mode. The app supplies memory through a per-session HTTP MCP server at `/mcp/<one-time token>` in `src/mcpHttp.js`. This preserves Claude’s tool names such as `mcp__agent_memory__memory` without writing to Kimi’s config or the project.
 
-`session/load` resumes work and `session/cancel` stops it. Kimi reports a normal end at its own step limit. The app disables that limit with `KIMI_LOOP_MAX_STEPS_PER_TURN=0`, counts tool calls and cancels at its own limit. Kimi can start another turn after a background task. The runner waits for ten quiet seconds with no active tool before finishing. See `test/fixtures/fake-kimi.mjs`.
+`session/load` resumes work and `session/cancel` stops it. With **Save tokens**, the runner sets [`KIMI_LOOP_COMPACTION_TRIGGER_RATIO`](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html) to `0.6` for the process. Kimi reports a normal end at its own step limit. The app disables that limit with `KIMI_LOOP_MAX_STEPS_PER_TURN=0`, counts tool calls and cancels at its own limit. Kimi can start another turn after a background task. The runner waits for ten quiet seconds with no active tool before finishing. See `test/fixtures/fake-kimi.mjs`.
 
 ## Antigravity and subscription sign-in
 

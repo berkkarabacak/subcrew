@@ -291,6 +291,8 @@ test('A real run uses the API home, records exact usage cost and never logs the 
   const exec = starts.trim().split('\n').map((line) => JSON.parse(line)).filter((entry) => entry.command === 'exec').at(-1);
   assert.equal(exec.codexHome, path.join(data, 'codex-api'));
   assert.equal(exec.apiKeyInEnv, false);
+  assert.equal(exec.config.tool_output_token_limit, 6000);
+  assert.equal(exec.config.model_auto_compact_token_limit, 110000);
   assert.match(exec.prompt, /Private text: \[REDACTED\]/);
   const usage = await call('GET', '/api/usage?period=today');
   assert.ok(Math.abs(usage.by_agent.find((row) => row.agent === 'openai').cost_usd - 0.00175) < 1e-12);

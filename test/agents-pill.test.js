@@ -84,6 +84,13 @@ test('live snapshots and events use the active project, redacted chat and real t
     VALUES (?, 'chat','running', ?, 'codex')`).run(p.id, new Date().toISOString()).lastInsertRowid);
   p.active_run_id = id;
   assert.equal(liveSession(p).total, 0);
+  const plan = db.prepare("SELECT content FROM memory_entries WHERE project_id = ? AND path = '/memories/plan.md'").get(p.id).content;
+  const setPlan = (content) => db.prepare("UPDATE memory_entries SET content = ? WHERE project_id = ? AND path = '/memories/plan.md'").run(content, p.id);
+  setPlan('# Plan\n- [x] One\n- [x] Two\n');
+  assert.equal(liveSession(p).total, 0, 'a finished plan says nothing about the work now');
+  setPlan('# Plan\n- [x] One\n- [ ] Two\n');
+  assert.deepEqual([liveSession(p).done, liveSession(p).total], [1, 2]);
+  setPlan(plan);
   assert.equal(liveSession({ ...p, id: p.id + 1 }), null);
   const log = db.prepare('INSERT INTO run_logs(run_id,seq,ts,type,content) VALUES (?,?,?,?,?)');
   log.run(id, 1, new Date().toISOString(), 'assistant', 'See /connect/example');

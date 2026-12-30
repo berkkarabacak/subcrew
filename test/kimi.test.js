@@ -153,6 +153,9 @@ test('a Kimi run uses the shared memory, records its work and picks K3.1 Pro wit
   assert.ok(run.logs.some((l) => l.type === 'memory' && /Memory view: \/memories/.test(l.content)));
   assert.ok(run.logs.some((l) => l.type === 'assistant' && /recorded progress/.test(l.content)));
   assert.ok(run.logs.some((l) => l.type === 'prompt' && /mcp__agent_memory__memory/.test(l.content)));
+  const prompt = JSON.parse(fs.readFileSync(path.join(tmp, 'prompts.jsonl'), 'utf8').trim().split('\n').at(-1));
+  assert.equal(prompt.compactRatio, '0.6');
+  assert.match(prompt.text, /current_task/);
   const after = getProject(project.id);
   assert.match(after.session_id, /^session_fake_/);
   assert.equal(after.runs_on_session, 1);

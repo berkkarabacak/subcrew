@@ -4,6 +4,8 @@
 
 Claude Code can assign coding work, chat with agents and review their changes. The work uses the app's Claude, OpenRouter or OpenAI API key, or the ChatGPT, Kimi and Antigravity accounts. Claude Code spends its own tokens on instructions and replies.
 
+`send_message`, `send_to_projects` and `wait_for_reply` give short replies by default. A finished session includes the last test outcome, changed file count, token readings and any pull request. Use `detail: true` for file names, timing and costs. On `status`, it adds credit sources and the reasons behind agent rankings. See the [reply fields](../CLAUDE_CODE.md#what-a-reply-looks-like).
+
 ## Connect over MCP
 
 - **Claude Code.** Copy the command from Settings → **More** → **Claude Code**, for example

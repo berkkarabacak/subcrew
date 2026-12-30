@@ -179,5 +179,25 @@ test('phone Settings, alert changes and the result of a live chat work together'
     await page.waitForSelector('.crew-finished');
     await page.waitForSelector('#agents-pill', { state: 'hidden' });
   });
+  await t.test('Save tokens persists and Usage links to the same readings on a phone and desktop', async () => {
+    await page.goto(url + '/#/settings/limits');
+    const toggle = page.locator('#save_tokens');
+    assert.ok(await toggle.isChecked());
+    const saved = page.waitForResponse(r => r.url().endsWith('/api/settings') && r.request().method() === 'PUT');
+    await toggle.press('Space');
+    await saved;
+    await page.reload();
+    assert.equal(await toggle.isChecked(), false);
+    assert.ok(await fits('.settings-page'));
+    await page.goto(url + '/#/usage');
+    const latest = page.locator('.usage-panel').filter({ hasText: 'Latest sessions' });
+    await latest.locator('.usage-cards a').first().waitFor();
+    assert.match(await latest.innerText(), /Input tokens per step unknown · Cached input unknown · Output tokens unknown/);
+    assert.match(await page.locator('body').innerText(), /Tokens per finished session unknown/);
+    await page.setViewportSize({ width: 1240, height: 850 });
+    assert.match(await latest.innerText(), /Cached input unknown/);
+    await latest.locator('table a[href*="/run/"]').first().click();
+    assert.match(await page.locator('.run-timing-facts').innerText(), /Output tokens\s+unknown/i);
+  });
   assert.deepEqual(errors, []);
 });

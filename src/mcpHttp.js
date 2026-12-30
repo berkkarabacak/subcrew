@@ -1,12 +1,14 @@
 // Serves project memory over Streamable HTTP for ChatGPT, Kimi and Antigravity.
 // Each run gets a random one-time address that only works for that run's project and only while the run lasts.
 import crypto from 'node:crypto';
+import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   MEMORY_SERVER, MEMORY_DESCRIPTION, SEARCH_DESCRIPTION, memoryInputShape, searchInputShape, memoryHandlers,
 } from './memoryTools.js';
 import { SERVER_MODE, isLoopback } from './serverMode.js';
+import { getEntry } from './memory.js';
 
 const grants = new Map();
 let serverPort = null;
@@ -20,10 +22,10 @@ export function getServerPort() {
 }
 
 /** Opens a memory address for one run. Returns the URL and a function that closes it again. */
-export function grantMemoryAccess({ projectId, changedBy, onWrite, port = serverPort }) {
+export function grantMemoryAccess({ projectId, changedBy, onWrite, currentTask, port = serverPort }) {
   if (!port) throw new Error('The memory service is not ready yet.');
   const token = crypto.randomBytes(24).toString('hex');
-  grants.set(token, { projectId, changedBy, onWrite });
+  grants.set(token, { projectId, changedBy, onWrite, currentTask });
   return {
     url: `http://127.0.0.1:${port}/mcp/${token}`,
     revoke: () => grants.delete(token),
@@ -33,6 +35,19 @@ export function grantMemoryAccess({ projectId, changedBy, onWrite, port = server
 function buildServer(grant) {
   const server = new McpServer({ name: MEMORY_SERVER, version: '1.0.0' });
   const handlers = memoryHandlers(grant.projectId, grant);
+  // Compaction can drop older user messages, including the first memory snapshot. Rebuild only on
+  // demand, for the current turn (including queued messages), without putting user text in CLI args.
+  if (grant.currentTask) server.registerTool('current_task', {
+    description: 'Recover the current request, brief, plan, progress and recent decisions after compaction.',
+    inputSchema: { offset: z.number().int().nonnegative().optional() },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ offset = 0 }) => {
+    const decisions = getEntry(grant.projectId, '/memories/decisions.md')?.content;
+    const prompt = grant.currentTask() + (decisions ? `\n<recent_decisions path="/memories/decisions.md">\n${decisions.slice(-2000)}\n</recent_decisions>` : '');
+    const end = offset + 5000;
+    const text = prompt.slice(offset, end) + (end < prompt.length ? `\n[Continue with offset ${end}]` : '');
+    return { content: [{ type: 'text', text }] };
+  });
   server.registerTool(
     'memory',
     { description: MEMORY_DESCRIPTION, inputSchema: memoryInputShape, annotations: { openWorldHint: false, destructiveHint: false } },

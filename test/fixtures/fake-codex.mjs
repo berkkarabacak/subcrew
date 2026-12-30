@@ -328,6 +328,17 @@ async function exec() {
     message('Here is my answer: the site has three pages.');
     return completedFor(prompt);
   }
+  if (prompt.includes('[fake:recover]')) {
+    let text = '';
+    for (let offset = 0; offset < 50000; offset += 5000) {
+      const page = await mcp('tools/call', { name: 'current_task', arguments: { offset } }, 2);
+      const part = page.result.content[0].text;
+      text += part;
+      if (!part.includes('[Continue with offset')) break;
+    }
+    message(text);
+    return completed();
+  }
   const echo = prompt.match(/\[fake:echo\]\s*([^\n]*)/);
   if (echo) {
     const echoes = changeThreads((threads) => {
@@ -353,6 +364,14 @@ async function exec() {
   if (/\[fake:slow\]/.test(prompt)) {
     for (let i = 0; i < 300; i++) await sleep(100);
     message('Slow work done.');
+    return completedFor(prompt);
+  }
+  if (/\[fake:offline\]/.test(prompt)) {
+    // Without internet: Codex only says that it tries again, for hours.
+    for (let i = 0; i < 100; i++) {
+      emit({ type: 'error', message: 'Reconnecting... 1/5 (stream disconnected before completion)' });
+      await sleep(200);
+    }
     return completedFor(prompt);
   }
   if (/\[fake:loop\]/.test(prompt)) {

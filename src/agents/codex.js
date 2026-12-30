@@ -56,7 +56,7 @@ const PICTURE_DISABLED_FEATURES = [
 ];
 
 /** The command line for one prompt: a new thread, or the next prompt of thread `resumeId`. The prompt comes on stdin. */
-export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null, pictures = false }) {
+export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null, pictures = false, saveTokens = true }) {
   const c = (key, value) => ['-c', `${key}=${value}`];
   return [
     'exec', '--json', '--skip-git-repo-check', '--cd', folder,
@@ -69,6 +69,8 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
       ...c('features.image_generation', 'true'), ...c('web_search', '"disabled"')] : []),
     ...codexBaseArgs(),
     ...c('approval_policy', '"never"'),
+    // Both exec and exec resume accept these before the resume subcommand in Codex 0.180.
+    ...(saveTokens && !pictures ? [...c('tool_output_token_limit', 6000), ...c('model_auto_compact_token_limit', 110_000)] : []),
     ...c('developer_instructions', toml(instructions)),
     ...(memoryUrl && !pictures ? [
       ...c(`mcp_servers.${MEMORY_SERVER}.url`, toml(memoryUrl)),
@@ -88,6 +90,7 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
 }
 
 function describeMcpCall(item) {
+  if (item.server === MEMORY_SERVER && item.tool === 'current_task') return { type: 'memory', content: 'Recover current task and project memory' };
   if (item.server === MEMORY_SERVER) return describeToolUse(item.tool === 'memory_search' ? SEARCH_TOOL : MEMORY_TOOL, item.arguments ?? {});
   return { type: 'tool', content: clip(`${item.server}.${item.tool} ${JSON.stringify(item.arguments ?? {})}`, 600) };
 }
@@ -123,7 +126,7 @@ function codexUsage(usage) {
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
 export async function runCodexConversation({ ctx, pictures = false, picturePaths = [], pictureAccount, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
-  steps = NO_STEPS, usageBaseline = null, apiKey = false, onCost = null }) {
+  steps = NO_STEPS, usageBaseline = null, apiKey = false, onCost = null, freshPromptForTurn }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null, monthlyLimit: false };
   if (pictures && (apiKey || resumeId || pictureAccount?.type !== 'chatgpt' || pictureAccount.home !== (home ?? codexHome()))) {
     throw new Error('Pictures require a freshly checked ChatGPT account.');
@@ -169,7 +172,9 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
   }
   out.model = model ?? info?.id ?? null;
 
-  const grant = checkOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const saveTokens = !checkOnly && !pictures && limits.saveTokens !== false;
+  const grant = checkOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p),
+    currentTask: saveTokens && freshPromptForTurn });
   const instructions = pictures ? systemAppend : checkOnly ? 'Reply directly without using tools.' : `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
   const env = codexEnv(home, { apiKey });
   if (pictures) {
@@ -323,7 +328,7 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
       seen = new Map();
       turnNo++;
       lastEventAt = Date.now();
-      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, pictures, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId })], {
+      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, pictures, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId, saveTokens })], {
         cwd: folder,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -351,8 +356,18 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
         }
         // Stopped by the app: what it still reports while it ends is not shown (nor counted).
         if (turn.switched || forcedLimit) return;
-        // Every event is a sign of work (the check for a stuck agent, src/stuck.js).
-        ctx.touch?.();
+        // Every event is a sign of work (the check for a stuck agent, src/stuck.js), except the notices that Codex tries
+        // to reconnect: without internet they come for hours. After a minute the owner sees why nothing happens.
+        if (ev.type === 'error' && /^Reconnecting\b/i.test(String(ev.message ?? ''))) {
+          turn.offlineSince ??= Date.now();
+          if (!turn.offlineSaid && Date.now() - turn.offlineSince > 60_000) {
+            turn.offlineSaid = true;
+            log('warning', `${agentName} cannot be reached at the moment. It keeps trying.`);
+          }
+        } else {
+          turn.offlineSince = null;
+          ctx.touch?.();
+        }
         // feat/agent-credits: a Codex version that puts its rate limits in the event stream too.
         if (!apiKey && line.includes('"rate_limits"')) {
           const reading = codexReadingOfEvent(ev);

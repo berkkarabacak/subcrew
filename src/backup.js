@@ -39,6 +39,7 @@ export const PORTABLE_SETTINGS = {
   claude_default_choice: 'Claude model choice',
   task_levels: 'Task levels',
   default_turn_limit: 'Step limit per run',
+  save_tokens: 'Save tokens',
   default_budget_usd: 'Budget per run (Claude)',
   default_max_minutes: 'Time limit per run (minutes)',
   monthly_cap_usd: 'Monthly budget cap for Claude',

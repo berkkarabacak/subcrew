@@ -220,6 +220,7 @@ async function prompt(params) {
   cancelled.delete(sid);
   fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'prompts.jsonl'), `${JSON.stringify({
     sessionId: sid, text, home: process.env.HOME, kimiHome: home ?? null,
+    compactRatio: process.env.KIMI_LOOP_COMPACTION_TRIGGER_RATIO,
     noUpdate: process.env.KIMI_CODE_NO_AUTO_UPDATE, noCron: process.env.KIMI_DISABLE_CRON, steps: process.env.KIMI_LOOP_MAX_STEPS_PER_TURN,
   })}\n`);
   if (text.includes('[fake:never-progress]')) neverProgress = true;

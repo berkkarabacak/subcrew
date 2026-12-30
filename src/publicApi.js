@@ -392,7 +392,8 @@ export function mountPublicApi(app, helpers) {
   app.get('/api/v1/usage', wrap((req) => {
     const period = String(req.query.period || 'today');
     if (!Object.hasOwn(USAGE_PERIODS, period)) throw httpError(400, 'The period must be today, 7d or 30d.');
-    return { ...usageReport(USAGE_PERIODS[period]), period };
+    // Keep the new meter on the app's Usage page and preserve the v1 response.
+    return { ...usageReport(USAGE_PERIODS[period], undefined, { includeTokens: false }), period };
   }));
   // feat/activity-log: how the agents spent their time. Steps are only their kind and duration here: their labels are
   // conversation text, which this API leaves out (the owner's /api/activity has them).
