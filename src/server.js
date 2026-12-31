@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import yazl from 'yazl';
 import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from './serverMode.js';
-import { agentLinkRequest, imagePath, imageVersion, mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
+import { agentLinkRequest, imagePath, imageVersion, mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, requireOwner, sessionOf, sessionCookie, userById } from './auth.js';
+import { checkConnections, lostConnection } from './connections.js';
 import { mountAlerts } from './alertRoutes.js';
 import { startAlerts } from './alertWatcher.js';
 import { mountMemberLimits } from './memberLimits.js';
@@ -261,7 +262,7 @@ function currentPullRequest(project) {
   return { number: pr.number, url: `https://github.com/${repo}/pull/${pr.number}` };
 }
 
-function projectSummary({ pending_handover, ...p }) {
+function projectSummary({ pending_handover, ...p }, ownerHome = false) {
   const { label, long, billing } = projectAgent(p.agent);
   const runBlockedReason = projectRunBlock(p.agent);
   const last = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1").get(p.id);
@@ -286,7 +287,11 @@ function projectSummary({ pending_handover, ...p }) {
     run_blocked_reason: runBlockedReason ?? undefined,
     schedule_text: describeSchedule(p.schedule),
     next_run: nextRunFor(p),
-    last_run: last ? { id: last.id, status: last.status, started_at: last.started_at, ended_at: last.ended_at, cost_usd: last.cost_usd, model: last.model, conversation_id: last.conversation_id } : null,
+    last_run: last ? {
+      id: last.id, status: last.status, started_at: last.started_at, ended_at: last.ended_at,
+      cost_usd: last.cost_usd, model: last.model, conversation_id: last.conversation_id,
+      ...(ownerHome && lostConnection(last) && { connection_lost: true }),
+    } : null,
     sidebar_conversation_id: p.conversation_id ?? (last ? db.prepare(`
       SELECT r.conversation_id FROM runs r
       LEFT JOIN conversation_meta m ON m.project_id = r.project_id AND m.conversation_id = r.conversation_id
@@ -672,6 +677,7 @@ app.delete(accountLogin, browserLogin(cancelLogin));
 app.get('/api/templates', wrap(() => ({ brief: BRIEF_TEMPLATE, task_prompt: DEFAULT_TASK_PROMPT })));
 
 app.get('/api/diagnostics', wrap(async () => ({ ...await diagnostics(), paused_since: pausedSince() })));
+app.post('/api/diagnostics/connections', requireOwner, wrap(() => checkConnections()));
 
 app.post('/api/open', wrap((req) => {
   desktopOnly();
@@ -743,7 +749,8 @@ app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'toda
 app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query, { history: true }), labels: 'owner', availabilityNow: availabilityFacts() })));
 
 app.get('/api/projects', wrap((req) => {
-  const projects = listProjects().map(projectSummary);
+  const ownerHome = req.query.home === '1' && (!SERVER_MODE || req.session?.role === 'owner');
+  const projects = listProjects().map((p) => projectSummary(p, ownerHome));
   if (req.query.live === '1') {
     for (const p of projects) if (p.active_run_id) p.live = liveSession(p);
   }

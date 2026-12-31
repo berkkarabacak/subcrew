@@ -7,6 +7,7 @@ import { projectIndicator, projectLists } from './sidebar.js';
 import { SETTINGS_PAGES, settingsAvailable } from './settingsCatalog.js';
 import { loadDraft, saveDraft } from './chat.js';
 import { mountChatList } from './chatList.js';
+import { canSeeConnections, connectionChange, NO_INTERNET } from './connections.js';
 
 const NEEDS_SHOWN = 5;
 const OLD_FAILURE_MS = 7 * 86_400_000;
@@ -31,7 +32,9 @@ const KEY_MISSING = {
  * A message that waits for its agent starts by itself, and the agent has a row already. Takes the page's `state` with
  * fresh `projects` and `agents` (GET /api/agents).
  */
-export function needsYou({ projects = [], agents = {}, agentsAvailability, settings, counts = {} }, now = Date.now()) {
+export function needsYou(state, now = Date.now()) {
+  const { projects = [], agents = {}, agentsAvailability, settings, counts = {} } = state;
+  const owner = canSeeConnections(state);
   const rows = [];
   const out = availabilityBanners({ agentsAvailability, settings }).agents;
   for (const { id, page, label } of AGENTS) {
@@ -50,11 +53,14 @@ export function needsYou({ projects = [], agents = {}, agentsAvailability, setti
     const at = run?.ended_at ?? run?.started_at;
     // A session that was stopped by hand waits for nobody, and the app continues an interrupted one by itself. A
     // failure in a chat that was deleted is over too.
+    const currentChat = [null, undefined, p.sidebar_conversation_id].includes(run?.conversation_id);
     const failed = indicator?.kind === 'failed' && ['failed', 'limit_reached'].includes(run.status) &&
-      now - Date.parse(at) < OLD_FAILURE_MS && [null, undefined, p.sidebar_conversation_id].includes(run.conversation_id);
+      now - Date.parse(at) < OLD_FAILURE_MS && currentChat;
+    const reconnecting = run?.status === 'running' && p.active_run_id === run.id && currentChat;
+    const offline = owner && run?.connection_lost && (failed || reconnecting);
     const held = (p.queued ?? []).filter((m) => m.held_reason && !waitsForAgent(m)).length;
     const text = [
-      failed && indicator.label,
+      offline ? NO_INTERNET : failed && indicator.label,
       held && (held === 1 ? '1 message waits for you to send it' : `${held} messages wait for you to send them`),
     ].filter(Boolean).join(' · ');
     if (text) rows.push({ agent: p.agent, title: p.name, text, at: failed ? at : null, href: chatHref(p) });
@@ -233,7 +239,7 @@ export function mountHome(view, { loadAgents, onDelete }) {
 
   async function loadProjects() {
     const mine = ++request;
-    const loaded = await api('GET', '/api/projects');
+    const loaded = await api('GET', canSeeConnections(state) ? '/api/projects?home=1' : '/api/projects');
     if (closed || mine !== request) return;
     projects = loaded;
     draw();
@@ -247,6 +253,15 @@ export function mountHome(view, { loadAgents, onDelete }) {
 
   return {
     refresh: () => Promise.all([list.refresh(), loadProjects()]),
+    onLog(entry) {
+      if (!canSeeConnections(state)) return;
+      const lost = connectionChange(entry);
+      if (lost === null) return;
+      const run = projects?.find((p) => p.active_run_id === entry.runId)?.last_run;
+      if (run?.id !== entry.runId || Boolean(run.connection_lost) === lost) return;
+      run.connection_lost = lost;
+      draw();
+    },
     close() {
       closed = true;
       clearInterval(timer);

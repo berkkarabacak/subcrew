@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { once } from 'node:events';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -179,6 +180,37 @@ test('every non-GET Express route, including mounted routers, has an explicit pe
     !routeIn(MEMBER_WRITE_ROUTES, method, path) && !routeIn(OWNER_ONLY_WRITE_ROUTES, method, path) &&
     !routeIn(PUBLIC_WRITE_ROUTES, method, path));
   assert.deepEqual(unclassified, []);
+});
+
+test('only owners can check connections or see a connection failure on Home', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 403 }));
+  const listener = app.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => listener.close());
+  const server = listener.address();
+  const project = routeDb.prepare('INSERT INTO projects(name, folder, created_at) VALUES (?, ?, ?)').run('Offline', tmp, now());
+  routeDb.prepare(`INSERT INTO runs (project_id, trigger, started_at, status, error)
+    VALUES (?, 'manual', ?, 'failed', 'getaddrinfo ENOTFOUND private.example')`).run(project.lastInsertRowid, now());
+  const path = '/api/diagnostics/connections';
+  for (const role of ['guest', 'member', 'owner']) {
+    const cookie = `${auth.SESSION_COOKIE}=${auth.createSession({}, { role })}`;
+    const home = await call(server, 'GET', '/api/projects?home=1', { cookie });
+    assert.equal(home.status, 200);
+    assert.equal(home.json[0].last_run.connection_lost, role === 'owner' ? true : undefined);
+    assert.doesNotMatch(home.text, /private\.example/);
+    assert.equal((await call(server, 'GET', '/api/diagnostics', { cookie })).status, role === 'owner' ? 200 : 403);
+    assert.equal(fetch.mock.callCount(), 0);
+    const response = await call(server, 'POST', path, { cookie, body: { host: 'private.example' } });
+    assert.equal(response.status, role === 'owner' ? 200 : 403);
+    if (role === 'owner') assert.deepEqual(response.json, [{ name: 'GitHub', reachable: true }]);
+  }
+  assert.deepEqual(fetch.mock.calls.map(c => c.arguments[0]), ['https://api.github.com/']);
+  // After restart the CLI cache is cold, but a saved session still identifies its provider.
+  routeDb.prepare(`UPDATE projects SET agent = 'codex', session_account_id =
+    (SELECT id FROM agent_accounts WHERE agent = 'codex' AND is_main = 1) WHERE id = ?`).run(project.lastInsertRowid);
+  const cookie = `${auth.SESSION_COOKIE}=${auth.createSession({})}`;
+  const response = await call(server, 'POST', path, { cookie });
+  assert.deepEqual(response.json.map(r => r.name), ['ChatGPT', 'GitHub']);
 });
 
 test('the invite and reset links’ routes are open only for their own methods', () => {

@@ -80,6 +80,37 @@ test('existing controls and check targets are on the page that uses them', () =>
   assert.doesNotMatch(settingsPageHtml('help', web), /id="(?:open-logs|open-data|shutdown)"/);
 });
 
+test('Help checks connections on open and on Check again, with an owner warning only when nobody answered', async (t) => {
+  for (const context of [owner, desktop, member, { ...web, guest: true }]) {
+    assert.equal(ids(settingsPageHtml('help', context)).includes('check-connections'), context === owner || context === desktop);
+  }
+  const parts = { '#diag': {}, '#connections': {}, '#check-connections': {} };
+  const root = { querySelector: key => parts[key], querySelectorAll: () => [], addEventListener() {} };
+  let checks = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url === '/api/diagnostics') return Response.json({ agent_engine: {} });
+    assert.equal(url, '/api/diagnostics/connections');
+    checks++;
+    if (checks === 3) throw new Error('App unavailable');
+    return Response.json([{ name: 'ChatGPT', reachable: false }, { name: 'GitHub', reachable: checks === 2 }]);
+  });
+  wireSettingsPage(root, 'help', { ...owner, onRows() {} });
+  const button = parts['#check-connections'];
+  const results = parts['#connections'];
+  assert.equal(button.disabled, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checks, 1);
+  assert.equal(button.disabled, false);
+  assert.match(results.innerHTML, /This server has no internet connection\./);
+  await button.onclick();
+  assert.equal(checks, 2);
+  assert.match(results.innerHTML, /ChatGPT.*Not reachable.*GitHub.*Reachable/s);
+  assert.doesNotMatch(results.innerHTML, /no internet/);
+  await button.onclick();
+  assert.match(results.innerHTML, /Could not check/);
+  assert.doesNotMatch(results.innerHTML, /no internet/);
+});
+
 test('Access and Claude Code offer the browser origin when it differs from the web address', (t) => {
   const origin = 'https://app.example.test:8443';
   globalThis.location = { origin };

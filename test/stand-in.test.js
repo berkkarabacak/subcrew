@@ -201,6 +201,38 @@ test('availability: each reason, an empty status cache, credit holds that double
   assert.equal(availability.reasonWords('refused'), 'not allowed to run coding agents');
 });
 
+test('Help checks fixed hosts in parallel with no credentials and one five-second deadline', async (t) => {
+  const { checkConnections } = await import('../src/connections.js');
+  await ready('codex', 'kimi', 'antigravity');
+  rest('kimi', Date.now() + HOUR);
+  for (const key of ['api_key', 'openai_key', 'openrouter_key']) {
+    const previous = getSetting(key);
+    setSetting(key, 'fixture');
+    t.after(() => setSetting(key, previous));
+  }
+  const deadline = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', (url, options) => new Promise((resolve, reject) => {
+    requests.push({ url, options, resolve });
+    options.signal.addEventListener('abort', () => reject(new Error('timeout')));
+  }));
+  const pending = checkConnections();
+  assert.deepEqual(requests.map(r => r.url), [
+    'https://chatgpt.com/', 'https://api.kimi.com/', 'https://antigravity.google/', 'https://api.anthropic.com/',
+    'https://api.openai.com/', 'https://openrouter.ai/', 'https://api.github.com/',
+  ]);
+  assert.deepEqual(timeout.mock.calls.map(c => c.arguments[0]), [5000]);
+  for (const { options } of requests) {
+    assert.deepEqual(options, { method: 'HEAD', credentials: 'omit', redirect: 'manual', signal: deadline.signal });
+  }
+  [200, 302, 401, 403, 429, 503].forEach((status, i) => requests[i].resolve(new Response(null, { status })));
+  deadline.abort();
+  const results = await pending;
+  assert.deepEqual(results.map(r => r.name), ['ChatGPT', 'Kimi', 'Antigravity', 'Claude', 'OpenAI API', 'OpenRouter', 'GitHub']);
+  assert.deepEqual(results.map(r => r.reachable), [true, true, true, true, true, true, false]);
+});
+
 test('a rest that ends within 5 minutes waits; a longer one goes to another agent', async () => {
   await ready('kimi');
   setSetting('stand_in_order', ['kimi']);

@@ -2994,6 +2994,7 @@ function connectOwnEvents() {
 function onServerEvent(ev) {
   if (ev.type === 'work' || ev.type === 'memory-changed' || (ev.type === 'log' && ev.data.type === 'assistant')) agentsPill.event(ev);
   if (ev.type === 'log') {
+    home?.onLog(ev.data);
     whenChatReady(chatOnLog, ev.data);
     const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
     if (log && Number(log.lastElementChild?.dataset.seq ?? 0) < ev.data.seq) {

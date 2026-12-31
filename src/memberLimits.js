@@ -100,6 +100,7 @@ export const OWNER_ONLY_WRITE_ROUTES = writeTable([
   'PUT /api/settings',
   'POST /api/settings/test-key',
   'POST /api/budget/resume',
+  'POST /api/diagnostics/connections',
   'POST /api/agents/kimi/setup',
   'POST /api/agents/codex/setup',
   'POST /api/agents/:agent/turn-on',

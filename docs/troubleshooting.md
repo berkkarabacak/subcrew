@@ -6,6 +6,7 @@
 | --- | --- |
 | The page says **"The app is not running"**, or there is no icon next to the clock | Double-click the **Claude Agent Runner** icon on the desktop (or `start.bat`). |
 | The icon next to the clock has a **red dot** | Click it to open the app, which shows what needs your attention. (Right-clicking the icon lists it too.) |
+| **This server has no internet connection.** | Check the server’s internet access. In **Settings → More → Help and troubleshooting**, press **Check again** after reconnecting. |
 | A session failed with **"API key was rejected"** | Settings → **Claude** → **Replace** → **Save**. Use **Test** to check the saved key. |
 | OpenRouter rejected its key | Open **Settings → OpenRouter**, choose **Replace**, paste a working key and choose **Save**. |
 | OpenAI API rejected its key | Check or replace the key under **Settings → OpenAI API**. |
@@ -20,5 +21,13 @@
 | You want to reverse file changes | In the chat, choose **Undo** under that session (older sessions: **Runs** tab → click the session). |
 | `start.bat` shows an error | Check the internet connection and start it again. If it keeps failing, check `data\logs\setup.log`. Remove private details before sharing an excerpt with the person who gave you the app. |
 | Anything else | Settings → **More** → **Help and troubleshooting** shows a health check, **Open log folder**, **Restart app** and **Shut down app**. |
+
+## Server connections
+
+Only owners see this check. Opening **Help and troubleshooting** or pressing **Check again** makes the server contact GitHub and each configured provider in parallel. ChatGPT, Kimi and Antigravity use the last known sign-in status or, when that’s unavailable, a project’s saved session. Claude, OpenAI API and OpenRouter appear when their keys are set.
+
+The check sends no credentials, waits up to five seconds and never polls. Any HTTP response counts as **Reachable**, even an error. If just one service is **Not reachable**, check that service and whether the server’s network allows it. If none answers, the page says **This server has no internet connection.**
+
+On **Home → Needs you**, the same message appears only for a recent session that failed to connect or got stuck reconnecting. Home uses the session record and makes no connection check. Open Help to check the server now.
 
 For server problems see [the administrator guide](../deploy/HANDOVER.md#8-everyday). For a bug, [open an issue](https://github.com/berkkarabacak/subcrew/issues/new) with your version, operating system, steps and expected result. Remove personal data and credentials.

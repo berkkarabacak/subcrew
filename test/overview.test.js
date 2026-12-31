@@ -17,6 +17,7 @@ process.env.RUNNER_SERVER = '';
 
 const { db } = await import('../src/db.js');
 const { isOpenPath } = await import('../src/auth.js');
+const { lostConnection } = await import('../src/connections.js');
 
 after(async () => {
   db.close();
@@ -47,6 +48,55 @@ test('it names projects whose last session failed or reached a limit, for 7 days
   ]);
   assert.equal(needs({ projects: [project(3, 'failed', ended(24 * 6))] }).length, 1);
   assert.deepEqual(needs({ projects: [project(3, 'failed', ended(24 * 8))] }), []);
+});
+
+test('only an owner sees the connection warning on a recent failure or a session still reconnecting', () => {
+  const offline = 'This server has no internet connection.';
+  const failed = project(1, 'failed');
+  failed.last_run.connection_lost = true;
+  const active = project(2, 'running', { active_run_id: 9 });
+  Object.assign(active.last_run, { id: 9, ended_at: null, connection_lost: true });
+  const fields = { projects: [failed, active], serverMode: true };
+  assert.deepEqual(needs({ ...fields, me: { role: 'owner' } }).map(r => r.text), [offline, offline]);
+  for (const role of ['member', 'guest']) {
+    assert.deepEqual(needs({ ...fields, me: { role } }).map(r => r.text), ['Last session failed']);
+  }
+  failed.last_run.ended_at = ago(24 * 8);
+  active.last_run.connection_lost = false;
+  assert.deepEqual(needs({ projects: fields.projects }), []);
+});
+
+test('session connection evidence comes from the failure or unresolved reconnect warnings, never chat or tool text', () => {
+  const id = db.prepare("INSERT INTO projects(name, folder, created_at) VALUES ('Test', ?, ?)").run(tmp, ago(1)).lastInsertRowid;
+  const run = { id: db.prepare("INSERT INTO runs(project_id, trigger, started_at, status) VALUES (?, 'chat', ?, 'running')").run(id, ago(1)).lastInsertRowid, status: 'running' };
+  const stuck = { ...run, status: 'limit_reached', end_reason: 'stuck' };
+  let seq = 0;
+  const log = (type, text) => db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, ?, ?, ?, ?)').run(run.id, ++seq, ago(1), type, text);
+  const warning = 'ChatGPT cannot be reached at the moment. It keeps trying.';
+  log('user', warning);
+  log('tool_error', 'ENETUNREACH');
+  assert.equal(lostConnection(run), false);
+  assert.equal(lostConnection(stuck), false);
+  log('warning', warning);
+  assert.equal(lostConnection(run), true);
+  log('warning', 'No sign of work from the agent for 10 minutes. It seems stuck, so the session is being stopped.');
+  log('result', 'Ended (cancelled) · 1 steps · included in your ChatGPT subscription');
+  log('error', 'The agent showed no sign of work for 10 minutes, so it seemed stuck and the session was stopped.');
+  assert.equal(lostConnection(stuck), true);
+  assert.equal(lostConnection({ ...stuck, end_reason: 'loop' }), false);
+  assert.equal(lostConnection({ ...run, status: 'success' }), false);
+  log('assistant', 'Back to work');
+  assert.equal(lostConnection(run), false);
+  assert.equal(lostConnection(stuck), false);
+  log('warning', 'API error (connection), retrying in 1s (attempt 1/5)…');
+  assert.equal(lostConnection(stuck), true);
+  const failure = (error) => lostConnection({ ...run, status: 'failed', error });
+  for (const error of ['getaddrinfo EAI_AGAIN', 'network is unreachable', 'The connection to OpenRouter was interrupted. Try again later.', 'GitHub could not be reached. Try again.']) {
+    assert.equal(failure(error), true, error);
+  }
+  for (const error of ['The API key was rejected.', 'Time limit reached.', '429 rate limit', 'The agent stopped unexpectedly.', 'HTTP 503']) {
+    assert.equal(failure(error), false, error);
+  }
 });
 
 test('it leaves out what waits for nobody', () => {
