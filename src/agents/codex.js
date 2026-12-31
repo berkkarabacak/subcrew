@@ -61,12 +61,13 @@ const UNUSED_FEATURES = ['multi_agent', 'goals', 'sleep_tool', 'model_catalog_lo
   'skill_mcp_dependency_install', 'remote_plugin', 'plugin_sharing'];
 
 /** The command line for one prompt: a new thread, or the next prompt of thread `resumeId`. The prompt comes on stdin. */
-export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null, pictures = false, reviewOnly = false, saveTokens = true }) {
+export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null, pictures = false, saveTokens = true }) {
   const c = (key, value) => ['-c', `${key}=${value}`];
   return [
     'exec', '--json', '--skip-git-repo-check', '--cd', folder,
-    // Reviews keep shell reads in a read-only sandbox; picture jobs disable the shell tool itself.
-    '--sandbox', pictures || reviewOnly ? 'read-only' : 'danger-full-access',
+    // A read-only sandbox still allows shell reads. Disable the shell tool itself.
+    // Reviews do not use it: in the server's container it cannot start any command. The runner restores what a reviewer writes.
+    '--sandbox', pictures ? 'read-only' : 'danger-full-access',
     ...(pictures ? ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--no-subagents',
       ...PICTURE_DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
       ...c('mcp_servers', '{}'),
@@ -334,7 +335,7 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
       seen = new Map();
       turnNo++;
       lastEventAt = Date.now();
-      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, pictures, reviewOnly, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId, saveTokens })], {
+      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, pictures, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId, saveTokens })], {
         cwd: folder,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],

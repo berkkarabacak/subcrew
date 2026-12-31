@@ -701,7 +701,7 @@ test('handed-over messages share one review and all reach its request', { timeou
   await server.stop();
 });
 
-test('Codex and Kimi reviewers receive read-only options, not sign-in probe behavior', { timeout: 90_000 }, async t => {
+test('Codex and Kimi reviewers receive reviewer instructions, not sign-in probe behavior', { timeout: 90_000 }, async t => {
   const app = harness(t);
   const server = await app.start({ FAKE_REVIEW_ANSWER: '{"findings":[]}' });
 
@@ -720,7 +720,7 @@ test('Codex and Kimi reviewers receive read-only options, not sign-in probe beha
   const second = await reviewedAgentProject(server, 'Codex reviewer options', 'kimi');
   assert.equal((await server.tool('wait_for_reply', { ticket: await second.send(), wait_seconds: 25 })).review, 'passed');
   const codex = jsonLines(fixtureFile(app, 'codex-starts.jsonl')).find(row => row.prompt?.startsWith('SUBCREW RISK REVIEW'));
-  assert.equal(codex.sandbox, 'read-only');
+  assert.equal(codex.sandbox, 'danger-full-access', 'the read-only sandbox cannot start commands in the server container');
   assert.match(codex.config.developer_instructions, /read-only reviewer/);
   assert.doesNotMatch(codex.config.developer_instructions, /Reply directly without using tools/);
   assert.equal(codex.config['mcp_servers.agent_memory.url'], undefined);
