@@ -28,6 +28,15 @@ export const CHAT_SYSTEM_APPEND = SYSTEM_APPEND.replace(
   'You are working on this project for its owner through the "Claude Agent Runner" app. The owner chats with you in the app and watches your work live, but can only reply after you finish your turn. Never wait for input: do the work, or ask your question at the end of your reply and stop.\n'
 );
 
+export function checkRule(project) {
+  return '- The app runs `' + project.check_command + '` itself after you finish. Run only the affected tests.';
+}
+
+export function standingRules(project, chat) {
+  const rules = chat ? CHAT_SYSTEM_APPEND : SYSTEM_APPEND;
+  return project.check_command ? rules.replace(/^- Then run the affected tests.*$/m, () => checkRule(project)) : rules;
+}
+
 const handoverRule = 'Use at most 10 lines. Include key files, what you decided and why, tests run and results, open points and the next step.';
 
 export async function repositorySnapshot(project) {
@@ -57,7 +66,7 @@ const chatMemoryRule = (stamp) => `Your memory (the "memory" tool, paths under /
 /**
  * The first message of a new conversation started from the chat: standing rules, memory snapshot and the message.
  */
-export function buildChatPrompt(project, message, { now = new Date(), repository = '' } = {}) {
+export function buildChatPrompt(project, message, { now = new Date(), repository = '', check = false } = {}) {
   const brief = getEntry(project.id, '/memories/brief.md')?.content ?? '(missing)';
   const plan = getEntry(project.id, '/memories/plan.md')?.content ?? '';
   const progress = getEntry(project.id, '/memories/progress.md')?.content ?? '';
@@ -83,7 +92,7 @@ ${openPlanSteps(plan)}
 ${lastProgress(progress)}
 </latest_progress>
 
-# Message from the owner
+# ${check ? 'Automated check result' : 'Message from the owner'}
 
 ${String(message).trim()}
 `;
@@ -97,7 +106,7 @@ export function chatTurnPrompt(project, message, { now = new Date() } = {}) {
 ${String(message).trim()}`;
 }
 
-const preamble = (stamp) => `# Standing instructions for this session
+const preamble = (stamp, project) => `# Standing instructions for this session
 
 This is one session in a series of scheduled working sessions on the same project. Earlier sessions have already done work; continue from where they stopped. Your memory (the "memory" tool, paths under /memories) is how sessions hand over to each other.
 
@@ -105,7 +114,7 @@ Follow this procedure:
 1. Check memory before doing anything else (start with \`view /memories\`), and read further entries as needed. A snapshot is included below for convenience.
 2. Inspect the project folder to confirm its actual state matches what memory says. If they disagree, trust the folder and correct memory.
 3. Do the next step named in the latest progress entry, or else the next unfinished step in /memories/plan.md. Work on one step at a time and finish it properly. If the plan is still the generic starter plan, first replace it with a concrete list of small steps for this project's brief.
-4. Run the project's tests or build if they exist, and fix what you broke.
+4. ${project.check_command ? 'Fix any problems you find.' : "Run the project's tests or build if they exist, and fix what you broke."}
 5. Update step statuses in /memories/plan.md (markers: [ ] todo, [~] in progress, [x] done, [!] blocked) and record any decisions with reasons in /memories/decisions.md. Put other useful knowledge in /memories/notes/<topic>.md.
 6. Before you finish, APPEND a dated entry to the end of /memories/progress.md (keep the earlier entries) in exactly this form, using this session's timestamp exactly as written:
    ## ${stamp} — <short title>
@@ -142,7 +151,7 @@ export function buildPrompt(project, { now = new Date(), trigger = null, reposit
 
   const keepGoing = trigger === 'continue' ? `\n\n${KEEP_GOING_LINE}` : '';
 
-  return `${preamble(localTime)}${keepGoing}
+  return `${preamble(localTime, project)}${keepGoing}
 
 Current date and time: ${localTime} (${project.timezone}).
 

@@ -629,6 +629,16 @@ addColumnIfMissing('projects', 'keep_going', 'INTEGER NOT NULL DEFAULT 0');
 addColumnIfMissing('projects', 'keep_going_note', 'TEXT');
 addColumnIfMissing('projects', 'keep_going_since', 'TEXT');
 
+// Project checks are the last phase of a running session. A fix uses the normal durable message queue.
+addColumnIfMissing('projects', 'check_command', "TEXT NOT NULL DEFAULT ''");
+addColumnIfMissing('projects', 'restored_check_command', 'TEXT');
+addColumnIfMissing('runs', 'check_status', 'TEXT');
+addColumnIfMissing('runs', 'check_detail', 'TEXT');
+addColumnIfMissing('runs', 'check_ms', 'INTEGER');
+addColumnIfMissing('runs', 'check_attempt', 'INTEGER NOT NULL DEFAULT 0');
+addColumnIfMissing('runs', 'check_queue_id', 'INTEGER');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS check_queue ON runs(check_queue_id) WHERE check_queue_id IS NOT NULL');
+
 // Shown to the owner by the browser UI until they acknowledge it.
 if (opened.recovered) {
   db.prepare("INSERT INTO settings(key, value) VALUES ('db_recovered', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(opened.recovered));

@@ -103,6 +103,14 @@ Active requests resume after restart or deployment. The agent checks files and c
 
 See [limits, automatic handoffs and Keep going](agents.md#limits-and-costs).
 
+## Run checks after a session
+
+In the project's **Setup** tab, under the instructions, enter a **Check command** such as `npm test` and save. Leave it empty to switch checks off. Only an owner or a member who can edit the project can set it. Use a single line of up to 500 characters. Choose a trusted command without credentials. It runs in the project folder with the app user's permissions. Backups keep the command, but restoring leaves it off. Review the saved command in Setup before copying it into the empty field.
+
+After a successful session that changed files, Subcrew runs the command at low priority while the agent is idle. Two projects can run checks at once. The project stays busy, new messages wait and **Stop** ends the check and its children. The time limit defaults to 30 minutes and can be changed in Settings. If the app restarts during a check, it retries the command once.
+
+The result card shows **Checks passed** and the time taken, or **Checks failed** with a short, redacted excerpt. On failure the agent gets the exit code and up to 3,000 characters from failing lines and the end of the output. It can try two fixes per request in the same chat. A final failure triggers the usual failed-session alert. If the command cannot start or runs out of time, the card explains why and the agent gets no follow-up.
+
 ## Alerts
 
 Open **Settings → Alerts**. Nothing is sent until you enable a device or email.

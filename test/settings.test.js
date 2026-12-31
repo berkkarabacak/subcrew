@@ -650,6 +650,11 @@ test('Turn back on now on a ChatGPT, Kimi or Antigravity page checks the agent a
   assert.ok(requests.some(([method, url]) => method === 'POST' && url === '/api/agents/kimi/turn-on'));
 });
 
+test('the project check timeout appears in Runs and limits', () => {
+  const html = settingsPageHtml('limits', { ...desktop, settings: { check_timeout_minutes: 30 } });
+  assert.match(html, /name="check_timeout_minutes"[^>]*value="30"/);
+});
+
 test('Save tokens is a searchable switch in Runs and limits', () => {
   const html = settingsPageHtml('limits', { ...desktop, settings: { save_tokens: true } });
   assert.match(html, /type="checkbox" role="switch" name="save_tokens"[^>]* checked/);

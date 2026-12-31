@@ -502,6 +502,12 @@ test('Member limits allow project work but hide owner data and protect other peo
   const disposable = await call(web, 'POST', '/api/projects', {
     cookie: memberCookie, body: { name: 'Member disposable', agent: 'kimi' },
   });
+  const edit = check_command => call(web, 'PUT', '/api/projects/' + disposable.json.id, { cookie: memberCookie, body: { check_command } });
+  assert.equal(disposable.json.check_command, '');
+  assert.equal((await edit('x'.repeat(500))).json.check_command.length, 500);
+  assert.equal((await edit('x'.repeat(501))).status, 400);
+  assert.equal((await edit('  npm test  ')).json.check_command, 'npm test');
+  assert.equal((await edit('')).json.check_command, '');
   assert.equal((await call(web, 'DELETE', `/api/projects/${disposable.json.id}`, {
     cookie: memberCookie, body: {},
   })).status, 200);

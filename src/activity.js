@@ -318,7 +318,7 @@ export function createSteps({ runId, projectId, ctx = null }) {
         if (previous) finish(previous, { status: 'unknown' }, at);
         const text = stepLabel(label);
         // A shell wrapper can fill the entire short label before the runner appears.
-        const isTest = kind === 'command' && isTestCommand(label);
+        const isTest = kind === 'check' || (kind === 'command' && isTestCommand(label));
         const res = insertStep.run(runId, projectId, turn, callKey, kind, text, isTest ? 1 : 0, logSeq ?? null, iso(at));
         const entry = { id: Number(res.lastInsertRowid), startedMs: at, kind, label: text, isTest, logSeq: logSeq ?? null };
         open.set(callKey, entry);

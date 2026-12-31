@@ -512,7 +512,10 @@ export function resultHtml(run, reply, folder) {
   </div>`;
 }
 
-function testHtml({ test_outcome, earlier_tests_failed }) {
+function testHtml({ test_outcome, earlier_tests_failed, check_status, check_detail, check_ms, check_queue_id }) {
+  if (check_status === 'passed') return `<span><strong class="tests-passed">Checks passed</strong> · ${check_ms < 1000 ? '&lt;1s' : esc(fmtDuration(check_ms))}</span>`;
+  if (check_status === 'failed') return `<details><summary><strong class="tests-failed">Checks failed</strong>${check_queue_id ? ' · requested a fix' : ''}</summary><pre>${esc(check_detail)}</pre></details>`;
+  if (check_status === 'not_run') return `<span>${esc(check_detail)}</span>`;
   const earlier = earlier_tests_failed ? ' · earlier tests failed' : '';
   if (test_outcome === 'passed') return `<span><strong class="tests-passed">Last tests passed</strong>${earlier}</span>`;
   if (test_outcome === 'failed') return '<strong class="tests-failed">Last tests failed</strong>';
@@ -531,7 +534,8 @@ function renderTurnEnd(turn) {
   const r = turn.run;
   const starter = r.user_message ? `<span class="end-started">Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>` : '';
   if (r.status === 'running') {
-    turn.end.innerHTML = (starter ? `<div class="end-row running">${starter}</div>` : '') + answeredHtml(r);
+    const checking = r.check_status === 'queued' ? 'Waiting to run checks' : ['running', 'retrying'].includes(r.check_status) ? 'Running checks' : '';
+    turn.end.innerHTML = (checking ? `<div class="end-row running">${checking}</div>` : '') + (starter ? `<div class="end-row running">${starter}</div>` : '') + answeredHtml(r);
     return;
   }
   const agent = r.agent ?? view.project.agent;
@@ -569,7 +573,7 @@ function renderTurnEnd(turn) {
       <span class="end-head">${head}</span>
       ${starter}
       ${facts.length ? `<span class="end-facts">${facts.map(esc).join(' · ')}</span>` : ''}
-      ${!changed && r.test_outcome ? testHtml(r) : ''}
+      ${!changed && (r.test_outcome || r.check_status) ? testHtml(r) : ''}
       <button type="button" class="small" data-restore hidden>Undo</button>
       <button type="button" class="small" data-continue hidden>Continue</button>
     </div>

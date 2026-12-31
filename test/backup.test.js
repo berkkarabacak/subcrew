@@ -322,7 +322,10 @@ after(async () => {
 });
 
 test('a backup holds the settings and every project with its memory, and never a secret', async () => {
+  assert.equal((await call(source, 'PUT', '/api/projects/3', { json: { check_command: 'npm test' } })).status, 401,
+    'a project process without a browser session cannot set its own command');
   source.cookie = (await call(source, 'GET', '/')).headers['set-cookie'][0].split(';')[0];
+  await ok(source, 'PUT', '/api/projects/3', { json: { check_command: 'npm test' } });
   await ok(source, 'PUT', '/api/alerts', { json: { finished: false } });
   const info = await ok(source, 'GET', '/api/backup/info?files=1');
   assert.equal(info.projects, 4);
@@ -366,6 +369,7 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.equal(shop.enabled, true);
   assert.equal(shop.effort, 'xhigh');
   assert.equal(shop.max_minutes, 90);
+  assert.equal(shop.check_command, 'npm test');
   assert.equal(shop.schedule.type, 'weekdays');
   assert.equal(projects.find((p) => p.name === 'Notes').budget_usd, 2.5);
   // feat/idle-projects: whether keep going was on travels along; its note and since do not.
@@ -433,6 +437,8 @@ test('a restore keeps free numbers, skips names that are here and switches every
   for (const name of ['Shop', 'Family site', 'Notes']) assert.equal(byName[name].keep_going, false, `${name}: keep going off`);
   assert.equal(byName.Shop.effort, 'xhigh');
   assert.equal(byName.Shop.max_minutes, 90);
+  assert.equal(byName.Shop.check_command, '');
+  assert.equal(byName.Shop.restored_check_command, 'npm test');
   assert.deepEqual(byName.Shop.schedule.days, [1, 3, 5]);
   assert.equal(byName.Shop.timezone, 'UTC');
   assert.equal(byName.Notes.budget_usd, 2.5);

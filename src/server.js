@@ -29,7 +29,7 @@ import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from '.
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
-import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
+import { checkCommand, listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
 // feat/activity-log: the daily history and the activity report.
@@ -825,6 +825,7 @@ function newProjectFolder(name, base = PROJECTS_DIR) {
  */
 async function createProjectFromBody(input, { appFolder = false, changedBy = 'owner', attribution = COMPUTER_ATTRIBUTION } = {}) {
   const body = { ...input };
+  checkCommand(body.check_command);
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
   if (!Object.hasOwn(AGENTS, body.agent)) throw httpError(400, 'Choose ChatGPT, Kimi, Antigravity, OpenAI API, Claude or OpenRouter for this project.');
@@ -867,7 +868,14 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
   return projectSummary(project);
 }
 
-app.post('/api/projects', wrap((req) => createProjectFromBody(req.body ?? {}, { attribution: requestAttribution(req) })));
+// Desktop also accepts local scripts. Require the browser session for executable settings.
+// Control MCP uses its own write authorization. Project agents only get memory tools.
+function checkCommandAccess(req, res, next) {
+  if (Object.hasOwn(req.body ?? {}, 'check_command')) return requireBrowser(req, res, next);
+  next();
+}
+
+app.post('/api/projects', checkCommandAccess, wrap((req) => createProjectFromBody(req.body ?? {}, { attribution: requestAttribution(req) })));
 
 app.get('/api/projects/:id', wrap(async (req) => {
   const p = requireProject(req.params.id);
@@ -877,6 +885,7 @@ app.get('/api/projects/:id', wrap(async (req) => {
 /** Changes a project's settings (its Setup tab, or Claude Code). Returns its summary. */
 async function updateProjectFromBody(current, input, { allowAgentChange = false } = {}) {
   const body = { ...input };
+  checkCommand(body.check_command);
   const changingAgent = allowAgentChange && 'agent' in body && body.agent !== current.agent;
   if (changingAgent && current.home_agent) throw httpError(400, 'Wait until the project’s own agent is back before changing its agent.');
   if (changingAgent && activeRunId(current.id)) throw httpError(409, 'The project is working right now. Change its agent when the session has ended.');
@@ -928,7 +937,7 @@ async function updateProjectFromBody(current, input, { allowAgentChange = false 
   return projectSummary(p);
 }
 
-app.put('/api/projects/:id', wrap((req) => updateProjectFromBody(requireProject(req.params.id), req.body ?? {})));
+app.put('/api/projects/:id', checkCommandAccess, wrap((req) => updateProjectFromBody(requireProject(req.params.id), req.body ?? {})));
 
 const refusal = (reason, message) => Object.assign(httpError(409, message), { refusal: reason });
 

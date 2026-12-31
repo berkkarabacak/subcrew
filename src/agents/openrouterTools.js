@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { canonicalPath, DATA_DIR, isInside, samePath } from '../paths.js';
-import { getSetting } from '../settings.js';
+import { shellEnv } from './shellEnv.js';
 import {
   memoryHandlers, memoryInputShape, searchInputShape, MEMORY_TOOL, SEARCH_TOOL, MEMORY_DESCRIPTION, SEARCH_DESCRIPTION,
 } from '../memoryTools.js';
@@ -22,12 +22,6 @@ function projectPath(folder, relative) {
     throw new Error('Choose a path inside the project folder and outside the app data folder.');
   }
   return target;
-}
-
-function shellEnv() {
-  const keys = ['api_key', 'github_token', 'openrouter_key'].map(getSetting).filter(Boolean);
-  return Object.fromEntries(Object.entries(process.env).filter(([name, value]) =>
-    !/^(?:OPENROUTER_|ANTHROPIC_|RUNNER_OPENROUTER_)/i.test(name) && !keys.some((key) => value.includes(key))));
 }
 
 function runShell(command, folder, signal) {

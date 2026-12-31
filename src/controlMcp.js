@@ -126,6 +126,7 @@ const scheduleField = z
 // The same ranges as the app's own defaults (src/settings.js); 0 means no limit.
 const stepsField = z.number().int().min(0).max(500);
 const minutesField = z.number().int().min(0).max(24 * 60);
+const checkField = z.string().max(500).optional().describe('Shell command to check changed files after successful sessions, e.g. npm test. Empty turns it off.');
 const LIMIT_NEXT =
   'Its changes so far are in the folder. Send a message such as "Continue where you stopped." to let it go on; set_limits gives the next sessions more steps or minutes.';
 const STUCK_NEXT =
@@ -360,10 +361,23 @@ export async function sendMessageTicket(p, { message, new_chat, from }, helpers)
 
 const unknownTicket = (ticket) => `Unknown ticket "${ticket}". Call wait_for_reply with the project, or read the reply with get_conversation.`;
 
+function checkFacts(run) {
+  if (run?.check_status === 'failed') return { check: 'failed', check_excerpt: clip(run.check_detail, 600) };
+  if (run?.check_status === 'passed') return { check: 'passed' };
+  return { check: 'not_run', check_note: run?.check_detail ?? undefined };
+}
+
 /** Follow this turn across restarts. Earlier replies in the same run keep their original result. */
 function ticketTurn(runId, seq) {
   let run = getRun.get(runId);
   while (run) {
+    if (run.check_queue_id) {
+      const delivery = queueDelivery(run.check_queue_id);
+      if (!delivery) return { queueId: run.check_queue_id };
+      run = getRun.get(delivery.runId);
+      seq = delivery.seq;
+      continue;
+    }
     const logs = runLogs.all(run.id);
     const turn = turnAfter(logs, seq);
     if (run.status !== 'interrupted' || turn.answered) return { run, logs, ...turn };
@@ -394,22 +408,26 @@ function checkTicket(t, helpers, detail) {
       ticket: t.id, next: data.next ? `${data.next} ${follow}` : follow }),
   });
 
+  const at = t.kind === 'run' ? { runId: t.runId, seq: 0 }
+    : t.kind !== 'message' ? null
+    : t.queueId != null ? queueDelivery(t.queueId) : { runId: t.runId, seq: firstUserSeq.get(t.runId)?.seq };
+  const found = at?.seq != null ? ticketTurn(at.runId, at.seq) : null;
+  if (found?.queueId) t = { ...t, kind: 'message', queueId: found.queueId };
   if (t.kind === 'message') {
-    const at = t.queueId != null ? queueDelivery(t.queueId) : { runId: t.runId, seq: firstUserSeq.get(t.runId)?.seq };
-    const found = at?.seq != null ? ticketTurn(at.runId, at.seq) : null;
-    if (found) {
+    if (found?.run) {
       const { run, turn, answered, more } = found;
       const { reply, earlier, toolCalls, notes } = describeTurn(turn);
       const progress = { tool_calls_so_far: toolCalls, latest_message: clip(turn.filter((l) => l.type === 'assistant').at(-1)?.content, 1500) };
-      if (p.github_repo && run.status === 'running' && answered) {
-        return waiting({ status: 'working', ...progress, latest_message: reply, note: 'The agent replied. The session and GitHub save are still finishing.' });
+      if ((run.check_status || p.github_repo) && run.status === 'running' && answered) {
+        return waiting({ status: 'working', ...progress, latest_message: reply, note: run.check_status ? 'The agent replied. Waiting for the project checks.' : 'The agent replied. The session and GitHub save are still finishing.' });
       }
       if (run.status === 'interrupted' && !answered) return waiting({ status: 'working', ...progress, note: run.error });
       if (answered || run.status !== 'running') {
         const earlierNote = earlierMessages('reply', detail && earlier);
         const data = drop({
           ...base,
-          status: answered ? 'done' : outcome(run.status),
+          ...checkFacts(run),
+          status: answered && !run.check_status ? 'done' : outcome(run.status),
           reply: reply || (answered ? '(the agent gave no text reply)' : undefined),
           ...earlierNote,
           ...standInFacts(p, run, earlierNote.note),
@@ -447,7 +465,6 @@ function checkTicket(t, helpers, detail) {
   }
 
   if (t.kind === 'run') {
-    const found = ticketTurn(t.runId, 0);
     if (!found) return final({ status: 'unknown', note: 'The session was not found.' });
     const { run, turn, answered } = found;
     if (run.status === 'interrupted' && !answered) {
@@ -467,7 +484,7 @@ function checkTicket(t, helpers, detail) {
     const { reply, earlier } = describeTurn(turn);
     const status = run.status === 'interrupted' && answered ? 'done' : outcome(run.status);
     const earlierNote = earlierMessages('reply', detail && earlier);
-    return final({ status, reply: reply || run.summary || '(no text reply)', ...earlierNote, ...standInFacts(p, run, earlierNote.note), session: sessionFacts(run, helpers, detail, found.logs) });
+    return final({ status, ...checkFacts(run), reply: reply || run.summary || '(no text reply)', ...earlierNote, ...standInFacts(p, run, earlierNote.note), session: sessionFacts(run, helpers, detail, found.logs) });
   }
 
   // "idle": the project's agent, until it has nothing left to do.
@@ -484,7 +501,7 @@ function checkTicket(t, helpers, detail) {
   const last = lastRun.get(p.id);
   if (!last) {
     const forLater = waitingForAgentCount(p, forAgent);
-    return final({ status: 'idle', ...forLater, note: [forLater.note, 'The agent has not worked on this project yet.'].filter(Boolean).join(' ') });
+    return final({ status: 'idle', check: 'not_run', ...forLater, note: [forLater.note, 'The agent has not worked on this project yet.'].filter(Boolean).join(' ') });
   }
   const logs = runLogs.all(last.id);
   const lastMessage = logs.filter((l) => l.type === 'user').at(-1);
@@ -495,6 +512,7 @@ function checkTicket(t, helpers, detail) {
   const forLater = waitingForAgentCount(p, forAgent);
   return final({
     status: 'idle',
+    ...checkFacts(last),
     last_message: detail ? clip(lastMessage?.content ?? restartRequest(last), 2000) : undefined,
     last_reply: reply || last.summary || logs.filter((l) => l.type === 'assistant').at(-1)?.content,
     ...earlierNote,
@@ -825,7 +843,10 @@ function buildServer(helpers, viewOnly) {
     'get_project',
     "One project in detail with its agent, model, folder, schedule, limits per session, memory plan, queue and recent conversations.",
     { project: projectRef },
-    async ({ project }) => projectFacts(resolveProject(project), helpers, { initializeMemory: !viewOnly }),
+    async ({ project }) => {
+      const p = resolveProject(project);
+      return { ...projectFacts(p, helpers, { initializeMemory: !viewOnly }), check_command: p.check_command };
+    },
     readOnly
   );
 
@@ -856,10 +877,11 @@ function buildServer(helpers, viewOnly) {
         .string().min(1).max(MAX_EFFORT_ID_LENGTH).refine(validEffortId)
         .optional()
         .describe(`Thinking effort for Kimi (${KIMI_EFFORTS.join(', ')}, default max), ChatGPT and OpenAI API (${CODEX_EFFORTS.join(', ')}, default high), or Antigravity (${EFFORTS.antigravity.options.join(', ')}, plus other levels shown in status).`),
+      check_command: checkField,
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
-    async ({ name, agent, level, allow_paid, brief, folder, repo, base, force_new, from, schedule, schedule_on, model, effort, steps, minutes }) => {
+    async ({ name, agent, level, allow_paid, brief, folder, repo, base, force_new, from, schedule, schedule_on, model, effort, steps, minutes, check_command }) => {
       // feat/agent-credits: agent "suggested" takes the top suggestion for the level now (status suggested_order).
       const wantsSuggestion = agent === 'suggested';
       if (!wantsSuggestion && Boolean(agent) === Boolean(level)) throw new Error('Give either agent or level.');
@@ -892,7 +914,7 @@ function buildServer(helpers, viewOnly) {
         if (known && !known.includes(model)) throw new Error(`There is no ${agent} model "${model}". Available: ${known.join(', ')}.`);
       }
       let created = await helpers.createProjectFromBody(
-        { name, agent, brief, folder, repo, base, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on), task_level: level },
+        { name, agent, brief, folder, repo, base, model, effort, check_command, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on), task_level: level },
         { appFolder: true, changedBy: 'Claude Code', attribution: helpers.attribution }
       );
       if (handover) setProjectFields(created.id, { pending_handover: handover });
@@ -921,6 +943,7 @@ function buildServer(helpers, viewOnly) {
         limits_per_session: limitsOf(created.agent, created.limits),
         next: `Give the agent its first task with send_message (project ${created.id}).`,
       });
+      result.check_command = created.check_command;
       if (!choice) return result;
       const agentStatus = agent === 'openrouter' && !created.model ? await listOpenRouterModels().catch(() => null) : choice.status;
       return {
@@ -967,23 +990,26 @@ function buildServer(helpers, viewOnly) {
     "Changes a project's limits per session: how many steps (tool calls) its agent may take, and how many minutes a session may last. A session that reaches a limit stops; its changes stay in the folder and a message lets it go on. 0 means no limit; \"default\" goes back to the app's setting. A session that is working now keeps the limits it started with. The owner changes Claude, OpenRouter and OpenAI API budgets in the app.",
     {
       project: projectRef,
+      check_command: checkField,
       steps: z.union([stepsField, z.literal('default')]).optional().describe('1 to 500, 0 for no limit, or "default"'),
       minutes: z.union([minutesField, z.literal('default')]).optional().describe('1 to 1440, 0 for no limit, or "default"'),
     },
-    async ({ project, steps, minutes }) => {
+    async ({ project, steps, minutes, check_command }) => {
       const p = resolveProject(project);
       const body = {};
+      if (check_command !== undefined) body.check_command = check_command;
       if (steps !== undefined) body.turn_limit = steps === 'default' ? null : steps;
       if (minutes !== undefined) body.max_minutes = minutes === 'default' ? null : minutes;
-      if (!Object.keys(body).length) throw new Error('Give "steps", "minutes", or both.');
+      if (!Object.keys(body).length) throw new Error('Give "steps", "minutes" or "check_command".');
       const s = await helpers.updateProjectFromBody(p, body);
       const limits = limitsOf(p.agent, s.limits);
       console.log(`Claude Code changed the limits of the project "${s.name}": ${limits.steps} steps, ${limits.minutes} minutes per session.`);
-      return drop({
+      return {
         project: s.name,
+        check_command: s.check_command,
         limits_per_session: limits,
         note: s.active_run_id ? 'The session that is working now keeps the limits it started with; the new ones apply from the next session.' : undefined,
-      });
+      };
     }
   );
 
@@ -1023,7 +1049,7 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'wait_for_reply',
-    "Waits for one ticket or a list of up to 10 tickets, including after an app restart. With a list, results are in input order and still_waiting holds the tickets to follow. You can also give the project to wait until its agent has nothing left to do and see its last reply.",
+    "Waits for one ticket or a list of up to 10 tickets, including after an app restart. Waits for project checks and automatic fixes. Finished replies include check (passed, failed or not_run) and check_excerpt on failure. With a list, results are in input order and still_waiting holds the tickets to follow. You can also give the project to wait until its agent has nothing left to do and see its last reply.",
     { ticket: z.string().optional(), tickets: z.array(z.string()).max(10).optional(), project: projectRef.optional(), wait_seconds: waitField, wait_for: waitMode, detail: replyDetail },
     async ({ ticket, tickets, project, wait_seconds, wait_for, detail }, extra) => {
       if (tickets) {

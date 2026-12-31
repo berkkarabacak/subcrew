@@ -534,6 +534,7 @@ test('the guest demo login: guests look at everything but change, download and s
   assert.deepEqual((await call(web, 'GET', '/api/guest-login', { cookie: owner })).json, { on: true, signed_in: 1 });
 
   const files = `/api/projects/${project.id}/files`;
+  assert.equal((await call(web, 'PUT', '/api/projects/' + project.id, { cookie: guest, body: { check_command: 'npm test' } })).status, 403);
   const notes = await call(web, 'GET', `${files}?path=notes.md`, { cookie: guest });
   assert.equal(notes.status, 200);
   assert.ok(!notes.text.includes('abcdefghijklmnop'), `keys are hidden from guests: ${notes.text}`);

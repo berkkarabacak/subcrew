@@ -94,6 +94,18 @@ test('off by default, then only in-app chat completions unless enabled, personal
   assert.deepEqual((await collect()).map(m => m.id), [owner.id]);
 });
 
+test('automatic check fixes are quiet, a final failure alerts the owner like a failed session', async () => {
+  device(owner);
+  const first = run();
+  db.prepare("UPDATE runs SET check_status = 'failed', check_queue_id = 17 WHERE id = ?").run(first);
+  queueRun(first);
+  assert.deepEqual(await collect(), []);
+  const last = run('failed', 'chat', 'mcp', 'error');
+  db.prepare("UPDATE runs SET check_status = 'failed' WHERE id = ?").run(last);
+  queueRun(last);
+  assert.deepEqual((await collect()).map(m => m.id), [owner.id]);
+});
+
 test('burst groups stay in their chat, omit private text and recheck permissions and switches', async () => {
   people.forEach(device);
   queueRun(run());

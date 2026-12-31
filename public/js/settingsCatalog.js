@@ -48,6 +48,7 @@ export const SETTINGS_PAGES = {
     rows: [
       row('step-limit', 'Step limit', 'Maximum steps per run. 0 means no limit.', { keywords: 'turns' }),
       row('time-limit', 'Time limit', 'Maximum minutes per run. 0 means no limit.', { keywords: 'duration timeout' }),
+      row('check-time-limit', 'Check time limit', 'Maximum minutes for the project’s check command after a session.', { keywords: 'tests timeout' }),
       row('save-tokens', 'Save tokens', 'ChatGPT and OpenAI API shorten long tool results and summarize long chats sooner. Kimi summarizes sooner and OpenRouter drops older tool output sooner.', { keywords: 'codex context compaction usage' }),
       row('stuck-minutes', 'Minutes without any sign of work', 'Stop a run that goes quiet for this long. 0 turns the check off.', { keywords: 'stuck idle hang' }),
       row('loop-repeats', 'Same step this many times in a row', 'Stop a run repeating the same step with the same result. 0 turns the check off.', { keywords: 'stuck loop repeats' }),
