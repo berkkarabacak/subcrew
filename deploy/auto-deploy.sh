@@ -114,7 +114,15 @@ update_to() {
   git -C "$APP_DIR" checkout --quiet -B main "$commit"
   git -C "$APP_DIR" branch --quiet --set-upstream-to=origin/main main 2>/dev/null || true
   echo "== Updating to $(git -C "$APP_DIR" log -1 --format='%h %s')"
-  if "$APP_DIR/deploy/run.sh" && "$APP_DIR/deploy/smoke-test.sh"; then
+  local run_status=0
+  "$APP_DIR/deploy/run.sh" || run_status=$?
+  if [ "$run_status" -eq 75 ]; then
+    # The test container failed before the app was stopped. Running the old
+    # deploy script here would stop the very container we need to keep.
+    git -C "$APP_DIR" checkout --quiet -B main "$before"
+    fail "Docker could not start the test container. $(short "$before") is still running. Restarting Docker restores its network rules."
+  fi
+  if [ "$run_status" -eq 0 ] && "$APP_DIR/deploy/smoke-test.sh"; then
     echo "$commit" >"$STATE/deployed"
     note "updated to $(short "$commit")"
     echo "OK: updated to $(short "$commit")."

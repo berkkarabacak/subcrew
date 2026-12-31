@@ -12,6 +12,7 @@
 #   CPUS, MEMORY  the container's limits (default 1 CPU and 1536m)
 #   TZ_NAME       the time zone of the app's log (default Europe/Istanbul)
 #   NETWORK       also join this Docker network, for a web server that runs in Docker (it reaches agent-runner:4280)
+# For this run only: SKIP_DEPLOY_PREFLIGHT=1 skips the test container.
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -71,12 +72,6 @@ fi
 echo "== Building $IMAGE from $APP_DIR (the first build takes a few minutes)"
 docker build -t "$IMAGE" "$APP_DIR"
 
-echo "== Data folder $DATA (owned by the container's user 10001, private)"
-install -d -m 700 -o 10001 -g 10001 "$DATA"
-# On servers with SELinux (Red Hat, Fedora, Rocky, Alma, ...) the folder needs the container label.
-VOLUME_LABEL=""
-if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then VOLUME_LABEL=":Z"; fi
-
 # Limits keep a shared server responsive: by default at most 1 CPU at low priority, 1.5 GB of memory without swap.
 # A limit the kernel cannot enforce is left out (Docker would refuse to start the container otherwise).
 info="$(docker info 2>&1 || true)"
@@ -93,10 +88,52 @@ else
   grep -q 'No swap limit support' <<<"$info" || limits+=(--memory-swap "$MEMORY")
 fi
 
+options=("${limits[@]}" --security-opt no-new-privileges --cap-drop ALL
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3)
+if [ -n "$NETWORK" ]; then options+=(--network "$NETWORK"); fi
+
+# Test the same port publishing and network as the app, without mounting its data.
+# Docker chooses a free loopback port. A failed start can leave a created container behind.
+check_container() (
+  if [ "${SKIP_DEPLOY_PREFLIGHT:-}" = 1 ]; then exit 0; fi
+  probe="$NAME-preflight-$BASHPID-$RANDOM"
+  trap 'timeout -k 1s 2s docker rm -f "$probe" >/dev/null 2>&1 || true' EXIT
+  trap 'exit 1' HUP INT TERM
+  echo "== Checking that Docker can start $IMAGE with a published port"
+  # Only the program inside the container returns 42. Any HTTP response proves connectivity.
+  if timeout -k 1s 6s docker run --rm --name "$probe" --no-healthcheck -p 127.0.0.1::4280 \
+      "${options[@]}" "$IMAGE" node -e '
+        fetch("https://api.github.com/", { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(3000) })
+          .then(() => process.exit(0), () => process.exit(42));
+      '; then
+    exit 0
+  elif [ "$?" -eq 42 ]; then
+    echo "WARNING: The test container started but could not reach GitHub over HTTPS. It may have no internet connection. Continuing the release." >&2
+  else
+    echo "ERROR: Docker could not start a test container with a published port. The release stopped without replacing the running app." >&2
+    echo "A firewall restart can cause this. Restarting Docker restores its network rules (systemctl restart docker). Then retry the release." >&2
+    exit 1
+  fi
+)
+
+# Exit 75 tells auto-deploy.sh that there is no container change to roll back.
+check_container || exit 75
+checked_at=$SECONDS
+
+echo "== Data folder $DATA (owned by the container's user 10001, private)"
+install -d -m 700 -o 10001 -g 10001 "$DATA"
+# On servers with SELinux (Red Hat, Fedora, Rocky, Alma, ...) the folder needs the container label.
+VOLUME_LABEL=""
+if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then VOLUME_LABEL=":Z"; fi
+
+paused=no
+waited=no
 wait_for_idle() {
   local busy remaining deadline next_report
   echo "== Waiting up to $WAIT_IDLE_MINUTES minutes for running sessions"
-  if ! timeout 20 docker exec "$NAME" node src/cli.js pause-new-work "$WAIT_IDLE_MINUTES" >/dev/null 2>&1; then
+  if timeout 20 docker exec "$NAME" node src/cli.js pause-new-work "$WAIT_IDLE_MINUTES" >/dev/null 2>&1; then
+    paused=yes
+  else
     echo "The running version could not pause new work. Waiting for idle anyway."
   fi
   deadline=$((SECONDS + WAIT_IDLE_MINUTES * 60))
@@ -111,7 +148,10 @@ wait_for_idle() {
       next_report=$((next_report + 300))
     fi
     remaining=$((deadline - SECONDS))
-    if (( remaining > 0 )); then sleep "$((remaining < 10 ? remaining : 10))"; fi
+    if (( remaining > 0 )); then
+      waited=yes
+      sleep "$((remaining < 10 ? remaining : 10))"
+    fi
   done
   echo "Idle wait ended without confirming idle. Continuing the update."
 }
@@ -126,6 +166,15 @@ if docker container inspect "$NAME" >/dev/null 2>&1; then
   if (( WAIT_IDLE_MINUTES > 0 )) && [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
     wait_for_idle
   fi
+  # Rules can disappear during an hour-long wait, even if a single Docker command took all that time.
+  if (( SECONDS - checked_at >= 10 )); then waited=yes; fi
+  if [ "$waited" = yes ] && ! check_container; then
+    if [ "$paused" = yes ]; then
+      timeout -k 1s 5s docker exec "$NAME" node src/cli.js resume-new-work ||
+        echo "WARNING: Could not end the pause. Run docker exec $NAME node src/cli.js resume-new-work." >&2
+    fi
+    exit 75
+  fi
   echo "== Stopping the old container (interrupted agent runs resume at startup)"
   docker stop -t 40 "$NAME" >/dev/null || true
   docker rm "$NAME" >/dev/null
@@ -136,10 +185,7 @@ run=(-d --name "$NAME" --restart unless-stopped --stop-timeout 40
   -e RUNNER_PUBLIC_URL="$APP_URL" -e TZ="$TZ_NAME"
   -p "127.0.0.1:$PORT:4280"
   -v "$DATA:/data$VOLUME_LABEL"
-  "${limits[@]}"
-  --security-opt no-new-privileges --cap-drop ALL
-  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3)
-if [ -n "$NETWORK" ]; then run+=(--network "$NETWORK"); fi
+  "${options[@]}")
 docker run "${run[@]}" "$IMAGE" >/dev/null
 
 echo "== Waiting for the app"
