@@ -64,7 +64,7 @@ export const isSubscription = (agent) => projectAgent(agent)?.billing === 'subsc
 
 // Columns the owner may change after creation. The ordinary Setup route still removes "agent"; the voice action allows it.
 const COLUMNS = [
-  'name', 'folder', 'task_prompt', 'agent', 'model', 'effort', 'provider_sort', 'schedule', 'timezone', 'enabled', 'restore_mode',
+  'name', 'folder', 'task_prompt', 'check_command', 'agent', 'model', 'effort', 'provider_sort', 'schedule', 'timezone', 'enabled', 'restore_mode',
   'fresh_every', 'turn_limit', 'budget_usd', 'max_minutes',
   // feat/idle-projects: when nothing waits, continue the plan by itself (src/keepGoing.js).
   'keep_going',
@@ -127,7 +127,15 @@ export function setSidebarFolder(projectId, folderId) {
   db.prepare('UPDATE projects SET sidebar_folder_id = ? WHERE id = ?').run(folderId == null ? null : Number(folderId), Number(projectId));
 }
 
+export function checkCommand(value = '') {
+  if (typeof value !== 'string' || value.length > 500 || /[\0\r\n]/.test(value)) {
+    throw Object.assign(new Error('Enter one check command of at most 500 characters.'), { status: 400 });
+  }
+  return value.trim();
+}
+
 function serialize(key, value, agent) {
+  if (key === 'check_command') return checkCommand(value);
   if (key === 'schedule') return JSON.stringify(value);
   if (key === 'folder') return storeFolder(value);
   if (key === 'enabled' || key === 'keep_going') return value ? 1 : 0;
@@ -165,8 +173,8 @@ export function createProject(data, { id = null, restoring = false } = {}) {
   if (id != null && !(Number.isSafeInteger(id) && id > lastProjectNumber() && id <= MAX_PROJECT_NUMBER)) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(
-      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, github_repo, github_base, created_by_kind, created_by, created_by_id, created_by_user_id, created_at, task_level)
-       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, github_repo, github_base, created_by_kind, created_by, created_by_id, created_by_user_id, created_at, task_level, check_command)
+       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       ...(id == null ? [] : [id]),
@@ -193,7 +201,8 @@ export function createProject(data, { id = null, restoring = false } = {}) {
       data.created_by_id ?? null,
       data.created_by_user_id ?? null,
       now(),
-      LEVELS.includes(data.task_level) ? data.task_level : null
+      LEVELS.includes(data.task_level) ? data.task_level : null,
+      restoring ? '' : checkCommand(data.check_command)
     );
   return getProject(Number(res.lastInsertRowid));
 }
@@ -227,6 +236,7 @@ export function updateProject(id, data) {
     }
   }
   // A folder the owner chose (in Setup, or moved into the app folder) is his: it is never deleted with the project.
+  if ('check_command' in data) sets.push('restored_check_command = NULL');
   if ('folder' in data) sets.push('folder_by_app = 0');
   if (sets.length) db.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).run(...values, Number(id));
   return getProject(id);

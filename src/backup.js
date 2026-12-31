@@ -44,6 +44,7 @@ export const PORTABLE_SETTINGS = {
   save_tokens: 'Save tokens',
   default_budget_usd: 'Budget per run (Claude)',
   default_max_minutes: 'Time limit per run (minutes)',
+  check_timeout_minutes: 'Check command time limit (minutes)',
   monthly_cap_usd: 'Monthly budget cap for Claude',
   openrouter_monthly_cap_usd: 'Monthly budget cap for OpenRouter',
   openrouter_default_budget_usd: 'Budget per run (OpenRouter)',
@@ -257,7 +258,7 @@ function projectRecord(p, folderNames) {
   // feat/idle-projects: whether "keep going" was on. A restore always turns it off (like the schedule) and says so.
   const keep_going = Boolean(p.keep_going);
   const github = p.github_repo ? { github_repo: p.github_repo, github_base: p.github_base } : {};
-  return { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder, task_level, keep_going, ...github };
+  return { id, name, agent, task_prompt, check_command: p.check_command || p.restored_check_command || '', model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder, task_level, keep_going, ...github };
 }
 
 export const backupFileName = () => `Claude Agent Runner backup ${now().slice(0, 10)}.zip`;
@@ -620,6 +621,8 @@ function cleanRecord(raw) {
       task_level: LEVELS.includes(raw.task_level) ? raw.task_level : null,
       // feat/idle-projects: "keep going" comes in switched off, like the schedule.
       keep_going_was_on: raw.keep_going === true || raw.keep_going === 1,
+      restored_check_command: typeof raw.check_command === 'string' && raw.check_command.length <= 500 &&
+        !/[\0\r\n]/.test(raw.check_command) ? raw.check_command.trim() || null : null,
     },
   };
 }
@@ -987,7 +990,7 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
         project = createProject({ ...data, folder, folder_by_app: folderByApp, enabled: false }, { id: record.keep ? record.old_id : null, restoring: true });
         restoredIds.add(project.id);
         updateProject(project.id, { turn_limit: data.turn_limit, budget_usd: data.budget_usd, max_minutes: data.max_minutes });
-        setProjectFields(project.id, { created_at: data.created_at });
+        setProjectFields(project.id, { created_at: data.created_at, restored_check_command: data.restored_check_command });
         if (data.sidebar_folder) {
           const sidebarFolder = folderNamed(data.sidebar_folder);
           if (sidebarFolder.created) madeFolders.add(sidebarFolder.id);
@@ -1017,6 +1020,7 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
           files_left_out: files ? files.files_left_out : [],
           schedule_was_on: data.schedule_was_on,
           keep_going_was_on: data.keep_going_was_on,
+          check_restored: Boolean(data.restored_check_command),
         };
         if (record.taken) line.number_note = `Number ${record.old_id} was given to a project made here while the backup was restored, so it got number ${project.id}.`;
         else if (!record.keep) line.number_note = numberNote(record.old_id, project.id, { last, holders, twice: record.twice });
@@ -1098,6 +1102,7 @@ function setAgain(report, manifest) {
   const wasOn = report.imported.filter((p) => p.schedule_was_on && !projectRunBlock(p.agent)).map((p) => `"${p.name}"`);
   if (wasOn.length) lines.push(`Schedules: every restored schedule is switched off. Turn them on again under Scheduled tasks when you are ready: ${wasOn.join(', ')}.`);
   // feat/idle-projects
+  if (report.imported.some(p => p.check_restored)) lines.push('Check commands are off. Review each restored command in Setup before enabling it.');
   const keptGoing = report.imported.filter((p) => p.keep_going_was_on && !projectRunBlock(p.agent)).map((p) => `"${p.name}"`);
   if (keptGoing.length) lines.push(`Keep going: it is switched off in every restored project. Turn it on again in the project's Setup tab when you are ready: ${keptGoing.join(', ')}.`);
   if (report.imported.length && (SERVER_MODE || manifest.made_by === 'web')) {

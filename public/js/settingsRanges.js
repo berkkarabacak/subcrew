@@ -12,6 +12,7 @@ export const SETTINGS_RANGES = {
   default_turn_limit: [0, 500],
   default_budget_usd: [0, 1000],
   default_max_minutes: [0, 24 * 60],
+  check_timeout_minutes: [1, 24 * 60],
   monthly_cap_usd: [1, 100000],
   openrouter_monthly_cap_usd: [1, 100000],
   openrouter_default_budget_usd: [0, 1000],

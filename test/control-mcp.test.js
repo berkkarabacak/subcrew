@@ -597,7 +597,7 @@ test('steps and minutes per session: set when a project is made, changed later; 
   await tool('stop', { project: made.id });
   assert.equal((await tool('wait_for_reply', { ticket: slow.ticket, wait_seconds: 30 })).status, 'stopped');
 
-  for (const wrong of [{}, { steps: -1 }, { steps: 501 }, { steps: 2.5 }, { minutes: 1441 }, { budget_usd: 50 }]) {
+  for (const wrong of [{}, { check_command: 'x'.repeat(501) }, { check_command: 'a\nb' }, { steps: -1 }, { steps: 501 }, { steps: 2.5 }, { minutes: 1441 }, { budget_usd: 50 }]) {
     const r = await callTool('set_limits', { project: made.id, ...wrong });
     assert.ok(r.isError, `set_limits ${JSON.stringify(wrong)} must fail`);
   }

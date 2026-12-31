@@ -40,6 +40,7 @@ export const DEFAULTS = {
   save_tokens: true,
   default_budget_usd: 5,
   default_max_minutes: 60,
+  check_timeout_minutes: 30,
   monthly_cap_usd: 100,
   openrouter_monthly_cap_usd: 20,
   openrouter_default_budget_usd: 5,

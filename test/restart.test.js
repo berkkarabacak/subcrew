@@ -1,7 +1,7 @@
 // Real server restarts with the agents' stand-in CLI processes and Claude Code's MCP client.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -329,4 +329,184 @@ test('after a forced exit, OpenRouter resumes with its saved history and the sam
   assert.equal(resumed.session_id, cut.session_id);
   assert.equal(resumed.conversation_id, cut.conversation_id);
   await after.stop();
+});
+
+async function checkedProject(server, name, script) {
+  const project = await server.tool('create_project', {
+    name, agent: 'kimi', brief: 'A project with automatic checks.', check_command: 'node check.cjs',
+  });
+  assert.equal(project.check_command, 'node check.cjs');
+  const file = name => path.join(project.folder, name);
+  fs.writeFileSync(file('check.cjs'), "const fs = require('node:fs');\n" + script);
+  const send = async (message = 'Make a change') =>
+    (await server.tool('send_message', { project: project.id, message, wait_seconds: 0 })).ticket;
+  return { id: project.id, file, send };
+}
+
+test('project checks keep the session busy and MCP waits for the check before handing over another request', async t => {
+  const app = harness(t);
+  const server = await app.start();
+  const { id, file, send } = await checkedProject(server, 'Check order', `
+    fs.appendFileSync('starts', 'x');
+    const timer = setInterval(() => { if (fs.existsSync('release')) clearInterval(timer); }, 40);
+  `);
+  const settings = () => server.tool('get_project', { project: id });
+  assert.equal((await settings()).check_command, 'node check.cjs');
+  const ticket = await send();
+  await until(() => fs.existsSync(file('starts')), 'check did not start');
+  const wait = (ticket, wait_seconds = 15) => server.tool('wait_for_reply', { ticket, wait_seconds });
+  assert.equal((await wait(ticket, 0)).status, 'working');
+  const second = await send('[fake:echo] No changes');
+  assert.equal((await wait(second, 0)).status, 'queued');
+  assert.equal(app.runs(id).length, 1);
+  assert.equal(app.runs(id)[0].status, 'running');
+  fs.writeFileSync(file('release'), '');
+  const done = await wait(ticket);
+  assert.equal(done.check, 'passed');
+  assert.equal((await wait(second)).check, 'not_run');
+  assert.equal(fs.readFileSync(file('starts'), 'utf8'), 'x');
+  const [first, next] = app.runs(id);
+  assert.equal(next.check_attempt, 0);
+  assert.ok(first.check_ms > 0);
+  assert.match(app.logs(first.id).find(l => l.type === 'prompt').content, /app runs .node check\.cjs. itself after you finish\. Run only the affected tests/);
+  const step = app.query("SELECT * FROM run_steps WHERE kind = 'check' AND run_id = ?", first.id)[0];
+  assert.equal(step.status, 'ok');
+  assert.equal(step.is_test, 1);
+  assert.equal(app.logs(first.id).filter(l => l.type === 'user').length, 1);
+
+  await server.tool('set_limits', { project: id, check_command: 'missing-subcrew-command-9205' });
+  const missing = await wait(await send());
+  assert.equal(missing.check, 'not_run');
+  assert.match(missing.check_note, /Could not run checks/);
+  assert.equal(app.runs(id).length, 3);
+  assert.equal((await server.tool('set_limits', { project: id, check_command: '' })).check_command, '');
+  assert.equal((await settings()).check_command, '');
+  assert.equal((await wait(await send())).check, 'not_run');
+});
+
+test('project checks send only redacted failure excerpts, up to two fixes per request in the same chat', async t => {
+  const app = harness(t);
+  const server = await app.start();
+  const { id, send, file } = await checkedProject(server, 'Check failures', `
+    if (fs.existsSync('fixed')) process.exit(0);
+    if (fs.existsSync('once')) fs.writeFileSync('fixed', '');
+    console.log('not ok 14 - subtraction ' + 'ghp_' + 'dummyForRedaction');
+    console.log('routine progress'.repeat(1500));
+    console.log('end of report');
+    process.exitCode = 7;
+  `);
+  const wait = ticket => server.tool('wait_for_reply', { ticket, wait_seconds: 25 });
+  const failed = await wait(await send());
+  assert.equal(failed.check, 'failed');
+  assert.match(failed.check_excerpt, /Exit code 7\nnot ok 14/);
+  assert.ok(failed.check_excerpt.length < 650);
+  const runs = app.runs(id);
+  assert.deepEqual(runs.map(r => r.check_attempt), [0, 1, 2]);
+  assert.equal(new Set(runs.map(r => r.conversation_id)).size, 1);
+  assert.equal(runs[2].status, 'failed');
+  assert.equal(runs[2].check_queue_id, null);
+  for (const [i, run] of runs.entries()) {
+    assert.equal(run.check_status, 'failed');
+    assert.ok(run.check_detail.length <= 3000);
+    assert.match(run.check_detail, /not ok 14 - subtraction \[REDACTED\]/);
+    assert.match(run.check_detail, /end of report$/);
+    assert.doesNotMatch(JSON.stringify(app.logs(run.id)), /dummyForRedaction/);
+    if (i) {
+      assert.ok(run.user_message.length <= 3000);
+      assert.ok(run.user_message.endsWith(runs[i - 1].check_detail));
+    }
+  }
+  fs.writeFileSync(file('once'), '');
+  const fixed = await wait(await send('New request'));
+  assert.equal(fixed.check, 'passed');
+  assert.deepEqual(app.runs(id).slice(3).map(r => r.check_attempt), [0, 1]);
+});
+
+test('project checks restart once without replaying the agent and remain busy for deployment', async t => {
+  const app = harness(t);
+  let server = await app.start();
+  const { id, send, file } = await checkedProject(server, 'Restart check', `
+    fs.appendFileSync('count', 'x');
+    if (fs.statSync('count').size === 1) setTimeout(() => fs.writeFileSync('leaked', ''), 2000);
+    setInterval(() => {}, 500);
+  `);
+  const ticket = await send();
+  const count = () => fs.existsSync(file('count')) && fs.readFileSync(file('count'), 'utf8').length;
+  await until(() => count() === 1, 'check not started');
+  if (process.platform === 'win32') await server.stop();
+  else await server.crash();
+  server = await app.start();
+  await until(() => count() === 2, 'check not restarted');
+  const busy = execFileSync(process.execPath, [path.join(root, 'src', 'cli.js'), 'busy'], {
+    env: { ...process.env, RUNNER_DATA_DIR: app.data }, encoding: 'utf8', timeout: 5000,
+  });
+  assert.equal(busy.trim(), '1');
+  await server.stop();
+  server = await app.start();
+  const final = await server.tool('wait_for_reply', { ticket, wait_seconds: 5 });
+  assert.equal(final.check, 'not_run');
+  assert.match(final.check_note, /twice/);
+  assert.equal(count(), 2);
+  assert.equal(fs.existsSync(file('leaked')), false);
+  assert.equal(app.runs(id).length, 1);
+});
+
+test('project checks stop with their children and do not start after a stopped agent changed files', async t => {
+  const app = harness(t);
+  const server = await app.start();
+  const { id, send, file } = await checkedProject(server, 'Stop check', `
+    require('node:child_process').spawn(process.execPath, ['child.cjs'], { stdio: 'inherit' });
+  `);
+  fs.writeFileSync(file('child.cjs'), `
+    const fs = require('node:fs');
+    fs.writeFileSync('started', '');
+    setTimeout(() => fs.writeFileSync('orphan', ''), 1000);
+  `);
+  const stop = async ticket => {
+    await server.tool('stop', { project: id });
+    const final = await server.tool('wait_for_reply', { ticket, wait_seconds: 5 });
+    assert.equal(final.check, 'not_run');
+    assert.equal(final.session.status, 'stopped');
+  };
+  const ticket = await send();
+  await until(() => fs.existsSync(file('started')), 'child not started');
+  await stop(ticket);
+  await sleep(1100);
+  assert.equal(fs.existsSync(file('orphan')), false);
+  const slow = await send('[fake:slow]');
+  await until(() => app.runs(id)[1] && app.logs(app.runs(id)[1].id).some(l => l.type === 'prompt'), 'agent did not start');
+  fs.writeFileSync(file('edit'), '');
+  await stop(slow);
+  assert.equal(app.runs(id)[1].check_status, null);
+});
+
+test('a run_now ticket follows a fix ahead of queued messages, including across a fresh agent session', async t => {
+  const app = harness(t);
+  const server = await app.start();
+  const { id, file, send } = await checkedProject(server, 'Scheduled check', `
+    if (!fs.existsSync('first')) {
+      fs.writeFileSync('first', '');
+      const timer = setInterval(() => {
+        if (!fs.existsSync('release')) return;
+        clearInterval(timer);
+        console.error('FAIL scheduled test');
+        process.exitCode = 4;
+      }, 40);
+    }
+  `);
+  const work = await server.tool('run_now', { project: id, wait_seconds: 0 });
+  await until(() => fs.existsSync(file('first')), 'scheduled check did not start');
+  const wait = (ticket, wait_seconds = 20) => server.tool('wait_for_reply', { ticket, wait_seconds });
+  assert.equal((await wait(work.ticket, 0)).status, 'working');
+  const later = await send('[fake:echo] Next request');
+  app.query('UPDATE projects SET fresh_pending = 1 WHERE id = ?', id);
+  fs.writeFileSync(file('release'), '');
+  const fixed = await wait(work.ticket);
+  assert.equal(fixed.check, 'passed');
+  assert.equal((await wait(later)).check, 'not_run');
+  const runs = app.runs(id);
+  assert.deepEqual(runs.map(r => r.check_attempt), [0, 1, 0]);
+  assert.equal(runs[0].conversation_id, runs[1].conversation_id);
+  assert.equal(fixed.session.id, runs[1].id);
+  assert.match(runs[1].user_message, /Exit code 4\nFAIL scheduled test/);
 });

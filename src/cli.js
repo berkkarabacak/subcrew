@@ -108,7 +108,7 @@ async function main() {
     const app = liveProcess(RUNTIME_INFO);
     const age = Date.now() - Date.parse(getSetting('heartbeat'));
     const alive = app || (age >= 0 && age < 120_000);
-    const count = alive ? db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running' AND started_at >= ?").get(app?.startedAt ?? '').n : 0;
+    const count = alive ? db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running' AND (started_at >= ? OR check_status IN ('queued','running','retrying'))").get(app?.startedAt ?? '').n : 0;
     console.log(count + (liveProcess(RESTORE_MARK) ? 1 : 0));
     return 0;
   }

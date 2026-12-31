@@ -32,7 +32,7 @@ export function subscribers() {
 }
 
 const readRun = db.prepare(`SELECT r.id, r.project_id, r.conversation_id, r.trigger, r.started_by_kind, r.started_by_id,
-  r.agent, r.status, r.end_reason, p.name FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?`);
+  r.agent, r.status, r.end_reason, r.check_queue_id, p.name FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?`);
 const agentReason = run => ['auth', 'credit', 'refused', 'usage_limit'].includes(run.end_reason);
 function wants(person, kind, run) {
   if (!person.owner && !(run?.started_by_kind === 'web' && run.started_by_id === 'user:' + person.id)) return false;
@@ -62,7 +62,7 @@ function enqueue(event, kind, { run = null, agent = null } = {}) {
 
 export function queueRun(id) {
   const run = readRun.get(id);
-  if (!run || !['failed', 'limit_reached', 'success'].includes(run.status)) return;
+  if (!run || run.check_queue_id || !['failed', 'limit_reached', 'success'].includes(run.status)) return;
   const chat = run.trigger === 'chat' && ['web', 'computer'].includes(run.started_by_kind);
   enqueue('run-' + id, run.status === 'success' ? (chat ? 'finished' : 'automatic') : 'failed',
     { run, agent: agentReason(run) ? run.agent : null });
