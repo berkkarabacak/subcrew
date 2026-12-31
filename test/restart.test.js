@@ -535,6 +535,7 @@ test('risky review runs once after checks, sends one repair, and stops there', {
   assert.deepEqual(runs.map(run => run.trigger), ['chat', 'review', 'chat']);
   assert.equal(runs[1].review_of, runs[0].id);
   assert.equal(runs[1].started_by_kind, runs[0].started_by_kind);
+  assert.ok(!app.logs(runs[1].id).some(log => /work back from/.test(log.content)), 'a review takes nothing over');
   assert.equal(runs[2].review_repair_of, runs[0].id);
   assert.equal(runs[2].review_status, 'findings');
   assert.equal(new Set(runs.map(run => run.conversation_id)).size, 1);
