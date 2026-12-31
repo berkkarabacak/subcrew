@@ -5,8 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// deploy/release.sh with stand-ins for Docker and agent-runner-deploy: what it releases, and what it does not.
-test('a server releases what passed its tests, once, and keeps its own agent updates', { skip: process.platform === 'win32' }, t => {
+function releaseFixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const at = (...names) => path.join(dir, ...names);
@@ -31,6 +30,12 @@ test('a server releases what passed its tests, once, and keeps its own agent upd
   fs.mkdirSync(at('bin'));
   const program = (name, text) => fs.writeFileSync(at('bin', name), `#!/bin/bash\n${text}`, { mode: 0o755 });
   program('id', 'echo 0\n');
+  return { dir, at, git, commit, dockerfile, first, program };
+}
+
+// deploy/release.sh with stand-ins for Docker and agent-runner-deploy: what it releases, and what it does not.
+test('a server releases what passed its tests, once, and keeps its own agent updates', { skip: process.platform === 'win32' }, t => {
+  const { dir, at, git, commit, dockerfile, first, program } = releaseFixture(t);
   // Reporting must not run while holding the release lock, even if a
   // reporting command gets stuck. Make the sender wait for the lock to open.
   program('sha256sum', `
@@ -138,4 +143,122 @@ git -C "$APP_DIR" checkout -q -B main "\${!#}"
   assert.equal(run('timer').status, 0);
   assert.deepEqual(fs.readdirSync(at('state', 'failed')), [], 'a later commit that passed settles the failure');
   assert.equal(live(), own);
+});
+
+// Keep the real run, update and release scripts together. Redirect their system paths
+// to this fixture, and let the image's actual Node command run with a fake HTTPS reply.
+function deployFixture(t) {
+  const { dir, at, git, commit, program } = releaseFixture(t);
+  const script = name => fs.readFileSync(`deploy/${name}.sh`, 'utf8')
+    .replaceAll('/var/lib/agent-runner-deploy', '$DIR/live')
+    .replaceAll('/var/log/agent-runner-deploy.log', '$DIR/deploy.log')
+    .replaceAll('/run/agent-runner-deploy.lock', '$DIR/deploy.lock')
+    .replaceAll('/usr/local/sbin/agent-runner-deploy', '$DIR/helper');
+  fs.mkdirSync(at('github', 'deploy'));
+  fs.mkdirSync(at('live'));
+  const deployed = at('live', 'deployed');
+  const run = at('github', 'deploy', 'run.sh');
+  fs.writeFileSync(run, '#!/bin/bash\necho old-restarted >>"$DIR/calls"\n', { mode: 0o755 });
+  const old = commit('version', 'old');
+  fs.writeFileSync(deployed, old + '\n');
+  fs.writeFileSync(run, script('run'));
+  fs.copyFileSync('deploy/config.sh', at('github', 'deploy', 'config.sh'));
+  fs.writeFileSync(at('github', 'deploy', 'smoke-test.sh'), '#!/bin/bash\necho smoke >>"$DIR/calls"\nexit "$SMOKE"\n', { mode: 0o755 });
+  const next = commit('version', 'next');
+  program('agent-runner-deploy', script('auto-deploy'));
+  program('install', 'mkdir -p "${!#}"');
+  program('curl', 'echo ready');
+  program('sleep', 'exit 0');
+  program('docker', `
+if [[ "$*" == *"npm test"* ]]; then cat >/dev/null; exit 0; fi
+echo "$*" | tr '\\n' ' ' >>"$DIR/calls"
+echo >>"$DIR/calls"
+case "$*" in
+  info*) echo / ;;
+  inspect*) echo true ;;
+  exec*' busy')
+    if [ "$FAULT" = late ] && [ ! -f "$DIR/waited" ]; then touch "$DIR/waited"; echo 1; else echo 0; fi ;;
+  run*' -p 127.0.0.1::4280 '*)
+    if [ "$FAULT" = start ] || [ -f "$DIR/waited" ]; then
+      echo 'iptables: No chain/target/match by that name' >&2
+      exit 125
+    fi
+    if [ "$FAULT" = timeout ]; then exec /bin/sleep 30; fi
+    exec node -e 'globalThis.fetch = async () => {
+      if (process.env.FAULT === "offline") throw Error("offline");
+      return { status: 503 };
+    };'"\${!#}" ;;
+esac
+`);
+  function invoke(fault, command = [run], extra = {}) {
+    fs.writeFileSync(at('calls'), '');
+    const result = spawnSync('bash', command, { encoding: 'utf8', timeout: 20_000, env: {
+      PATH: `${at('bin')}:${process.env.PATH}`, HOME: dir, DIR: dir, APP_DIR: at('app'), STATE: at('release'),
+      DEPLOYED_FILE: deployed, MIN_FREE_GB: '0', CONFIG_FILE: at('run.env'), DATA: at('data'), DOMAIN: 'app.example.test',
+      NETWORK: 'web', FAULT: fault, SMOKE: '0', ...extra,
+    } });
+    assert.ifError(result.error);
+    const calls = fs.readFileSync(at('calls'), 'utf8');
+    const probes = calls.split('\n').filter(line => line.includes(' -p 127.0.0.1::4280 '));
+    for (const probe of probes) {
+      const name = probe.match(/--name (\S+)/)[1];
+      assert.notEqual(name, 'agent-runner');
+      assert.match(probe, /--rm .*--network web claude-agent-runner:latest node -e .*https:\/\/api\.github\.com\//);
+      assert.doesNotMatch(probe, / -v |--mount|--restart/);
+      assert.ok(calls.includes('rm -f ' + name), 'cleanup even after a failed start or timeout');
+    }
+    return { status: result.status, output: result.stdout + result.stderr, calls, probes };
+  }
+  const unchanged = () => {
+    assert.equal(fs.readFileSync(deployed, 'utf8').trim(), old);
+    assert.equal(git('app', 'rev-parse', 'HEAD'), old);
+  };
+  return { invoke, unchanged, next, at };
+}
+
+test('a failed published port leaves the app alone, including through release and automatic rollback', { skip: process.platform === 'win32' }, t => {
+  const { invoke, unchanged, next, at } = deployFixture(t);
+  for (const cmd of [undefined, [at('bin', 'agent-runner-deploy'), next], ['deploy/release.sh']]) {
+    const r = invoke('start', cmd);
+    assert.notEqual(r.status, 0, r.output);
+    assert.equal(r.probes.length, 1, r.output);
+    assert.match(r.output, /could not start.*published port/i);
+    assert.match(r.output, /Restarting Docker restores.*network rules/i);
+    assert.doesNotMatch(r.calls, /pause-new-work|^stop |^rm (?:-f )?agent-runner\s|^run -d|smoke|old-restarted/m);
+    if (cmd) unchanged();
+  }
+  // An ordinary smoke failure after replacement still restarts the previous version.
+  const smoke = invoke('', [at('bin', 'agent-runner-deploy'), next], { SMOKE: '1' });
+  assert.equal(smoke.status, 1, smoke.output);
+  assert.match(smoke.calls, /stop -t .*run -d .*smoke.*old-restarted/s);
+  unchanged();
+});
+
+test('a failed HTTPS request warns and continues, and the opt-out lasts only one run', { skip: process.platform === 'win32' }, t => {
+  const { invoke } = deployFixture(t);
+  const bypass = invoke('start', undefined, { SKIP_DEPLOY_PREFLIGHT: '1' });
+  assert.equal(bypass.status, 0, bypass.output);
+  assert.equal(bypass.probes.length, 0);
+  for (const fault of ['offline', '']) {
+    const r = invoke(fault);
+    assert.equal(r.status, 0, r.output);
+    assert.equal(r.probes.length, 1);
+    assert.equal(r.output.includes('no internet connection'), fault === 'offline');
+    assert.match(r.calls, /build -t claude-agent-runner:latest .*127\.0\.0\.1::4280.*rm -f .*pause-new-work.*stop -t 40 agent-runner.*rm agent-runner.*run -d .*127\.0\.0\.1:4280:4280/s);
+  }
+});
+
+test('if Docker breaks while waiting for idle, resume the app without stopping it', { skip: process.platform === 'win32' }, t => {
+  const r = deployFixture(t).invoke('late');
+  assert.equal(r.status, 75, r.output);
+  assert.equal(r.probes.length, 2);
+  assert.match(r.calls, /pause-new-work.*busy.*127\.0\.0\.1::4280.*resume-new-work/s);
+  assert.doesNotMatch(r.calls, /stop -t|rm agent-runner\b|run -d/);
+});
+
+test('a hung container start times out and cleans up before pausing the app', { skip: process.platform === 'win32' }, t => {
+  const r = deployFixture(t).invoke('timeout');
+  assert.equal(r.status, 75, r.output);
+  assert.equal(r.probes.length, 1);
+  assert.doesNotMatch(r.calls, /pause-new-work|stop -t|rm agent-runner\b|run -d/);
 });

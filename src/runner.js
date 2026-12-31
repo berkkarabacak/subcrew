@@ -126,13 +126,14 @@ export function queuedMessages(projectId) {
 
 /**
  * Puts a message at the end of the queue. `newConversation`: it starts a new conversation. Messages for that new
- * chat written before it has started continue it, instead of starting yet another one. `attribution` stays with the message.
+ * chat written in the app before it has started continue it, instead of starting yet another one. A master agent (MCP)
+ * says new_chat for each task it wants apart, so each of those gets its own chat. `attribution` stays with the message.
  */
 export function queueMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION, handover = null } = {}) {
   projectId = Number(projectId);
-  const startsNew =
-    newConversation && !db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? AND new_conversation = 1 AND held_reason IS NULL').get(projectId);
   const by = attributionFields(attribution);
+  const startsNew = newConversation && (by.started_by_kind === 'mcp' ||
+    !db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? AND new_conversation = 1 AND held_reason IS NULL').get(projectId));
   const res = db
     .prepare('INSERT INTO chat_queue(project_id, text, created_at, new_conversation, started_by_kind, started_by, started_by_id, handover) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(projectId, redactOpenRouter(text), now(), startsNew ? 1 : 0, by.started_by_kind, by.started_by, by.started_by_id, handover);

@@ -7,6 +7,7 @@ import { projectIndicator, projectLists } from './sidebar.js';
 import { SETTINGS_PAGES, settingsAvailable } from './settingsCatalog.js';
 import { loadDraft, saveDraft } from './chat.js';
 import { mountChatList } from './chatList.js';
+import { canSeeConnectivity, connectionChange, NO_INTERNET } from './connectivity.js';
 
 const NEEDS_SHOWN = 5;
 const OLD_FAILURE_MS = 7 * 86_400_000;
@@ -26,13 +27,15 @@ const KEY_MISSING = {
 };
 
 /**
- * What waits for the owner, as rows { agent, title, text, href }: first the agents that have projects and cannot work
- * (`page`: their Settings page), then the projects with a failed last session or held messages (`at`: when it failed).
+ * A single connection warning goes above the usual rows. Agents that cannot work link to their Settings page.
+ * Projects with a failed last session or held messages link to the chat.
  * A message that waits for its agent starts by itself, and the agent has a row already. Takes the page's `state` with
  * fresh `projects` and `agents` (GET /api/agents).
  */
-export function needsYou({ projects = [], agents = {}, agentsAvailability, settings, counts = {} }, now = Date.now()) {
+export function needsYou(context, now = Date.now()) {
+  const { projects = [], agents = {}, agentsAvailability, settings, counts = {} } = context;
   const rows = [];
+  let offline = false;
   const out = availabilityBanners({ agentsAvailability, settings }).agents;
   for (const { id, page, label } of AGENTS) {
     const problem = settings && KEY_MISSING[id]?.(settings) ? 'key' : agentProblem(id, agents[id]);
@@ -52,6 +55,7 @@ export function needsYou({ projects = [], agents = {}, agentsAvailability, setti
     // failure in a chat that was deleted is over too.
     const failed = indicator?.kind === 'failed' && ['failed', 'limit_reached'].includes(run.status) &&
       now - Date.parse(at) < OLD_FAILURE_MS && [null, undefined, p.sidebar_conversation_id].includes(run.conversation_id);
+    if (run?.no_internet && (failed || (run.status === 'running' && p.active_run_id && run.id === p.active_run_id))) offline = true;
     const held = (p.queued ?? []).filter((m) => m.held_reason && !waitsForAgent(m)).length;
     const text = [
       failed && indicator.label,
@@ -59,11 +63,14 @@ export function needsYou({ projects = [], agents = {}, agentsAvailability, setti
     ].filter(Boolean).join(' · ');
     if (text) rows.push({ agent: p.agent, title: p.name, text, at: failed ? at : null, href: chatHref(p) });
   }
+  if (offline && canSeeConnectivity(context)) {
+    rows.unshift({ page: 'help', title: 'Internet', text: NO_INTERNET, href: '#/settings/help' });
+  }
   return rows;
 }
 
 const rowHtml = ({ agent, page, title, text, href }, time) => `<li${page ? ` data-page="${page}"` : ''}><a href="${esc(href)}">
-    ${agentAvatar(agent, 14)}<span class="home-row-text"><b>${esc(title)}</b> ${esc(text)}</span>${time ? `<time>${esc(time)}</time>` : ''}</a></li>`;
+    ${agent ? agentAvatar(agent, 14) : icon('globe', 24)}<span class="home-row-text"><b>${esc(title)}</b> ${esc(text)}</span>${time ? `<time>${esc(time)}</time>` : ''}</a></li>`;
 
 const partHtml = (id, title) => `<section class="home-part" id="${id}" aria-labelledby="${id}-title" hidden>
     <h2 id="${id}-title">${title}</h2><div class="home-rows"></div></section>`;
@@ -233,7 +240,7 @@ export function mountHome(view, { loadAgents, onDelete }) {
 
   async function loadProjects() {
     const mine = ++request;
-    const loaded = await api('GET', '/api/projects');
+    const loaded = await api('GET', canSeeConnectivity(state) ? '/api/projects?home=1' : '/api/projects');
     if (closed || mine !== request) return;
     projects = loaded;
     draw();
@@ -247,6 +254,15 @@ export function mountHome(view, { loadAgents, onDelete }) {
 
   return {
     refresh: () => Promise.all([list.refresh(), loadProjects()]),
+    onLog(entry) {
+      if (!canSeeConnectivity(state)) return;
+      const change = connectionChange(entry);
+      if (change === null) return;
+      const run = projects?.find(p => p.active_run_id === entry.runId)?.last_run;
+      if (run?.status !== 'running' || run.id !== entry.runId || Boolean(run.no_internet) === change) return;
+      run.no_internet = change;
+      draw();
+    },
     close() {
       closed = true;
       clearInterval(timer);
