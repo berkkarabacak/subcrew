@@ -55,7 +55,7 @@ after(async () => {
 function project(agent, name) {
   const folder = path.join(tmp, `${agent}-${name}`);
   fs.mkdirSync(folder);
-  return createProject({ agent, name, folder, timezone: 'UTC', schedule: { type: 'interval', minutes: 30 } });
+  return createProject({ agent, name, folder, timezone: 'UTC', schedule: { type: 'interval', minutes: 30 }, review_paths: '' });
 }
 
 function prompts(agent) {

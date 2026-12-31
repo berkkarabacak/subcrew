@@ -30,6 +30,7 @@ import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
 import { checkCommand, listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
+import { reviewPaths, DEFAULT_REVIEW_PATHS } from './reviewPolicy.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
 // feat/activity-log: the daily history and the activity report.
@@ -226,6 +227,7 @@ function runRow(r) {
     started_by_label: attributionText(r),
     changed_files: changed,
     changed_count: changed ? changed.added.length + changed.changed.length + changed.removed.length : null,
+    review_findings_count: r.review_status === 'findings' ? (parseJson(r.review_findings, [])?.length ?? 0) : 0,
     memory_written: parseJson(r.memory_written, []),
     restore_ref: restoreRef ? { type: restoreRef.type, commit: restoreRef.commit, warning: restoreRef.warning, files: restoreRef.files } : null,
     restore_available: branchIsCurrent && restorePointAvailable(restoreRef),
@@ -311,6 +313,7 @@ function projectSummary({ pending_handover, ...p }, { home = false } = {}) {
     // home_agent).
     agent_note: standInText(p) ?? undefined,
     home_agent_long: p.home_agent ? projectAgent(p.home_agent)?.long : undefined,
+    default_review_paths: DEFAULT_REVIEW_PATHS,
     // feat/idle-projects: whether it has nothing to do now, since when and why; keep_going comes with the project row.
     idle: idle.idle,
     idle_since: idle.idle_since,
@@ -826,6 +829,7 @@ function newProjectFolder(name, base = PROJECTS_DIR) {
 async function createProjectFromBody(input, { appFolder = false, changedBy = 'owner', attribution = COMPUTER_ATTRIBUTION } = {}) {
   const body = { ...input };
   checkCommand(body.check_command);
+  reviewPaths(body.review_paths);
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
   if (!Object.hasOwn(AGENTS, body.agent)) throw httpError(400, 'Choose ChatGPT, Kimi, Antigravity, OpenAI API, Claude or OpenRouter for this project.');
@@ -871,7 +875,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
 // Desktop also accepts local scripts. Require the browser session for executable settings.
 // Control MCP uses its own write authorization. Project agents only get memory tools.
 function checkCommandAccess(req, res, next) {
-  if (Object.hasOwn(req.body ?? {}, 'check_command')) return requireBrowser(req, res, next);
+  if (Object.hasOwn(req.body ?? {}, 'check_command') || Object.hasOwn(req.body ?? {}, 'review_paths')) return requireBrowser(req, res, next);
   next();
 }
 
@@ -886,6 +890,7 @@ app.get('/api/projects/:id', wrap(async (req) => {
 async function updateProjectFromBody(current, input, { allowAgentChange = false } = {}) {
   const body = { ...input };
   checkCommand(body.check_command);
+  reviewPaths(body.review_paths);
   const changingAgent = allowAgentChange && 'agent' in body && body.agent !== current.agent;
   if (changingAgent && current.home_agent) throw httpError(400, 'Wait until the project’s own agent is back before changing its agent.');
   if (changingAgent && activeRunId(current.id)) throw httpError(409, 'The project is working right now. Change its agent when the session has ended.');
@@ -1812,7 +1817,7 @@ try {
 }
 recordAppStart(getSetting('heartbeat'));
 startAlerts();
-recoverInterruptedRuns();
+await recoverInterruptedRuns();
 startPictures();
 setInterval(drainQueues, 5_000).unref();
 startScheduler();

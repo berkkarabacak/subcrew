@@ -201,6 +201,37 @@ export async function createRestorePoint(project, runId, sizeLimitMb) {
   }
 }
 
+export async function readRestoreFile(folder, ref, rel, maxBytes = 1024 * 1024) {
+  if (ref?.type === 'git' && /^[a-f0-9]+$/i.test(ref.commit ?? '')) {
+    try {
+      const { stdout } = await execFileAsync('git', ['-C', folder, 'show', `${ref.commit}:${rel}`], {
+        windowsHide: true, encoding: 'buffer', maxBuffer: maxBytes + 1024,
+      });
+      return stdout.length <= maxBytes ? stdout : null;
+    } catch {
+      return null;
+    }
+  }
+  const zipPath = zipPathFor(ref);
+  if (!zipPath || !fs.existsSync(zipPath)) return null;
+  let zip;
+  try {
+    zip = await yauzl.openPromise(zipPath, { autoClose: false });
+    for await (const entry of zip.eachEntry()) {
+      if (entry.fileName !== rel) continue;
+      if (entry.uncompressedSize > maxBytes) return null;
+      const chunks = [];
+      for await (const chunk of await zip.openReadStreamPromise(entry)) chunks.push(chunk);
+      return Buffer.concat(chunks);
+    }
+  } catch {
+    return null;
+  } finally {
+    zip?.close();
+  }
+  return null;
+}
+
 function zipPathFor(ref) {
   if (ref?.type !== 'zip') return null;
   if (ref.name) return path.join(BACKUP_DIR, ...ref.name.split('/'));

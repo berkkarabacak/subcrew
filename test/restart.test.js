@@ -195,6 +195,7 @@ test('shutdown records interrupted CLI sessions, then restores the same chats, q
   const agents = ['kimi', 'codex', 'claude', 'antigravity'];
   const ids = await Promise.all(agents.map((agent) => project(before, app, agent)));
   const [kimi, codex] = ids;
+  for (const id of ids) await before.tool('set_limits', { project: id, review_paths: '' });
   const send = (id, message) => before.tool('send_message', { project: id, message, wait_seconds: 0 });
   const first = await send(kimi, '[fake:wait=2000] [fake:echo] first');
   const delivered = await send(kimi, '[fake:hang] second');
@@ -509,4 +510,147 @@ test('a run_now ticket follows a fix ahead of queued messages, including across 
   assert.equal(runs[0].conversation_id, runs[1].conversation_id);
   assert.equal(fixed.session.id, runs[1].id);
   assert.match(runs[1].user_message, /Exit code 4\nFAIL scheduled test/);
+});
+
+async function reviewedProject(server, name) {
+  const project = await checkedProject(server, name, 'process.exit(0);');
+  await server.tool('set_limits', { project: project.id, review_paths: 'hello.txt' });
+  return project;
+}
+
+test('risky review runs once after checks, sends one repair, and stops there', { timeout: 60_000 }, async t => {
+  const app = harness(t);
+  const findings = { findings: [
+    { file: 'hello.txt', line: 1, problem: 'The greeting is unsafe.' },
+    { file: 'hello.txt', line: 2, problem: 'The session id is exposed.' },
+  ] };
+  const server = await app.start({ FAKE_REVIEW_ANSWER: JSON.stringify(findings) });
+  const { id, send } = await reviewedProject(server, 'Review and repair');
+  const done = await server.tool('wait_for_reply', { ticket: await send('Make the auth change'), wait_seconds: 25 });
+  assert.equal(done.review, 'findings', JSON.stringify(done));
+  assert.equal(done.review_count, 2);
+  assert.equal(done.check, 'passed');
+  const runs = app.runs(id);
+  assert.deepEqual(runs.map(run => run.trigger), ['chat', 'review', 'chat']);
+  assert.equal(runs[1].review_of, runs[0].id);
+  assert.equal(runs[2].review_repair_of, runs[0].id);
+  assert.equal(runs[2].review_status, 'findings');
+  assert.equal(new Set(runs.map(run => run.conversation_id)).size, 1);
+  assert.notEqual(runs[0].session_id, runs[1].session_id);
+  assert.ok(!['claude', 'openai', 'openrouter'].includes(runs[1].agent));
+  const reviewPrompt = app.logs(runs[1].id).find(log => log.type === 'prompt').content;
+  assert.ok(reviewPrompt.startsWith('SUBCREW RISK REVIEW'));
+  assert.match(reviewPrompt, /Make the auth change/);
+  assert.match(reviewPrompt, /hello.txt/);
+  assert.doesNotMatch(reviewPrompt, /A project with automatic checks/);
+  assert.match(app.logs(runs[2].id).find(log => log.type === 'prompt').content, /prove it against the code and the request before fixing it. Skip wrong findings/);
+  await server.stop();
+});
+
+test('a clean risky review passes without a repair', async t => {
+  const app = harness(t);
+  const server = await app.start({ FAKE_REVIEW_ANSWER: '{"findings":[]}' });
+  const { id, send } = await reviewedProject(server, 'Review passes');
+  const done = await server.tool('wait_for_reply', { ticket: await send(), wait_seconds: 25 });
+  assert.equal(done.review, 'passed');
+  assert.equal(app.runs(id).filter(run => run.trigger === 'review').length, 1);
+  assert.equal(app.runs(id).length, 2);
+  await server.stop();
+});
+
+test('Stop during a risky review prevents the repair', async t => {
+  const app = harness(t);
+  const server = await app.start({ FAKE_REVIEW_HANG: '1', FAKE_REVIEW_ANSWER: '{"findings":[]}' });
+  const { id, send } = await reviewedProject(server, 'Stop review');
+  const ticket = await send();
+  await until(() => app.runs(id).some(run => run.review_of && run.status === 'running'), 'review did not start');
+  await server.tool('stop', { project: id });
+  const done = await server.tool('wait_for_reply', { ticket, wait_seconds: 10 });
+  assert.equal(done.review, 'not_run');
+  assert.match(done.review_note, /stopped/);
+  assert.equal(done.session.status, 'stopped');
+  assert.equal(app.runs(id).length, 2);
+  assert.equal(app.query('SELECT COUNT(*) AS n FROM chat_queue WHERE project_id = ? AND text LIKE \'%risky-change review%\'', id)[0].n, 0);
+  await server.stop();
+});
+
+test('restart during a risky review neither repeats it nor resumes the original job', { timeout: 60_000 }, async t => {
+  const app = harness(t);
+  let server = await app.start({ FAKE_REVIEW_HANG: '1', FAKE_REVIEW_ANSWER: '{"findings":[]}' });
+  const { id, send } = await reviewedProject(server, 'Restart review');
+  const ticket = await send();
+  await until(() => app.runs(id).some(run => run.review_of && run.status === 'running'), 'review did not start');
+  await server.crash();
+  server = await app.start();
+  const done = await server.tool('wait_for_reply', { ticket, wait_seconds: 10 });
+  assert.equal(done.review, 'not_run');
+  assert.match(done.review_note, /restart/);
+  const runs = app.runs(id);
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0].status, 'success');
+  assert.equal(runs[1].status, 'failed');
+  assert.equal(app.query('SELECT COUNT(*) AS n FROM chat_queue WHERE project_id = ? AND text LIKE \'%risky-change review%\'', id)[0].n, 0);
+  await server.stop();
+});
+
+test('a reviewer that changes files is restored and counts as not run', async t => {
+  const app = harness(t);
+  const findings = { findings: [{ file: 'hello.txt', line: 1, problem: 'Unverified problem.' }] };
+  const server = await app.start({ FAKE_REVIEW_TAMPER: '1', FAKE_REVIEW_ANSWER: JSON.stringify(findings) });
+  const { id, file, send } = await reviewedProject(server, 'Reviewer writes');
+  const done = await server.tool('wait_for_reply', { ticket: await send(), wait_seconds: 25 });
+  assert.equal(done.review, 'not_run');
+  assert.match(done.review_note, /changed files/);
+  assert.equal(fs.existsSync(file('reviewer-write.txt')), false);
+  assert.equal(fs.existsSync(file('hello.txt')), true);
+  assert.equal(app.runs(id).length, 2);
+  assert.equal(app.query('SELECT COUNT(*) AS n FROM chat_queue WHERE project_id = ? AND text LIKE \'%risky-change review%\'', id)[0].n, 0);
+  await server.stop();
+});
+
+test('a hard restart also restores files written by the reviewer', { timeout: 60_000 }, async t => {
+  const app = harness(t);
+  let server = await app.start({ FAKE_REVIEW_HANG: '1', FAKE_REVIEW_TAMPER: '1', FAKE_REVIEW_ANSWER: '{"findings":[]}' });
+  const { id, file, send } = await reviewedProject(server, 'Restart reviewer writes');
+  const ticket = await send();
+  await until(() => fs.existsSync(file('reviewer-write.txt')), 'reviewer did not write its marker');
+  await server.crash();
+  server = await app.start();
+  const done = await server.tool('wait_for_reply', { ticket, wait_seconds: 10 });
+  assert.equal(done.review, 'not_run');
+  assert.equal(fs.existsSync(file('reviewer-write.txt')), false);
+  await server.stop();
+});
+
+test('restart restores a reviewer that finished just before its parent was finalized', { timeout: 60_000 }, async t => {
+  const app = harness(t);
+  let server = await app.start({ FAKE_REVIEW_HANG: '1', FAKE_REVIEW_TAMPER: '1' });
+  const { id, file, send } = await reviewedProject(server, 'Finished reviewer restart');
+  const ticket = await send();
+  await until(() => fs.existsSync(file('reviewer-write.txt')), 'reviewer did not write its marker');
+  await server.crash();
+  const reviewer = app.runs(id).find(run => run.review_of);
+  app.query("UPDATE runs SET status = 'success', ended_at = ?, end_reason = 'completed' WHERE id = ?", new Date().toISOString(), reviewer.id);
+  server = await app.start();
+  const done = await server.tool('wait_for_reply', { ticket, wait_seconds: 10 });
+  assert.equal(done.review, 'not_run');
+  assert.equal(fs.existsSync(file('reviewer-write.txt')), false);
+  await server.stop();
+});
+
+test('review still sees a risky first-session change after a check fix', async t => {
+  const app = harness(t);
+  const server = await app.start({ FAKE_REVIEW_ANSWER: '{"findings":[]}' });
+  const { id, send } = await checkedProject(server, 'Review after check fix', `
+    if (!fs.existsSync('fixed')) {
+      fs.writeFileSync('fixed', '');
+      process.exitCode = 1;
+    }
+  `);
+  await server.tool('set_limits', { project: id, review_paths: 'hello.txt' });
+  const done = await server.tool('wait_for_reply', { ticket: await send(), wait_seconds: 25 });
+  assert.equal(done.review, 'passed', JSON.stringify(done));
+  assert.deepEqual(app.runs(id).map(run => run.trigger), ['chat', 'chat', 'review']);
+  assert.deepEqual(app.runs(id).map(run => run.check_attempt), [0, 1, 0]);
+  await server.stop();
 });

@@ -325,6 +325,10 @@ test('only changed, finished sessions get a card, with escaped text and a separa
   assert.match(failure, /Checks failed/);
   assert.match(failure, /Exit code 3 &lt;img&gt;/);
   assert.match(render({ ...run, check_status: 'not_run', check_detail: 'Checks reached the time limit.' }), /time limit/);
+  assert.match(render({ ...run, review_status: 'findings', review_agent: 'kimi', review_findings_count: 2 }), /Reviewed by Kimi: 2 points, sent back once/);
+  const reviewNote = render({ ...run, review_status: 'not_run', review_detail: 'No reviewer <img>' });
+  assert.match(reviewNote, /No reviewer &lt;img&gt;/);
+  assert.doesNotMatch(reviewNote, /<img>/);
   assert.match(html, /<summary>3 files changed<\/summary>/);
   assert.match(html, /\+ &lt;img&gt;.*~ a&amp;b.*− old.txt/);
   assert.doesNotMatch(html, /<script>|<this>|<img>/);

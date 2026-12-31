@@ -265,6 +265,12 @@ async function exec() {
   }
   // Like a model thinking before its first step; the app stops a switched session before that.
   if (switched) await sleep(3000);
+  if (prompt.startsWith('SUBCREW RISK REVIEW')) {
+    if (process.env.FAKE_REVIEW_TAMPER) fs.writeFileSync(path.join(cwd, 'reviewer-write.txt'), 'must be restored');
+    if (process.env.FAKE_REVIEW_HANG) await new Promise(() => {});
+    message(process.env.FAKE_REVIEW_ANSWER ?? '{"findings":[]}');
+    return completedFor(prompt);
+  }
   if (prompt.startsWith('The app restarted while you were working.')) {
     message('Continued after restart.');
     return completedFor(prompt);

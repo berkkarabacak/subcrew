@@ -100,7 +100,7 @@ function project(agent, data = {}) {
   const name = `${agent}-${++projectCount}`;
   const folder = path.join(tmp, 'projects', name);
   fs.mkdirSync(folder, { recursive: true });
-  return createProject({ agent, name, folder, timezone: 'UTC', schedule: { type: 'interval', minutes: 30 }, ...data });
+  return createProject({ agent, name, folder, timezone: 'UTC', schedule: { type: 'interval', minutes: 30 }, review_paths: '', ...data });
 }
 
 /** Every account of `agent` rests until `until` (epoch ms). */

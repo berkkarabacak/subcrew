@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { APP_ROOT, DATA_DIR, BACKUP_DIR, DB_BACKUP_DIR, PROJECTS_DIR, isInside } from './paths.js';
 import { SERVER_MODE } from './serverMode.js';
+import { DEFAULT_REVIEW_PATHS } from './reviewPolicy.js';
 
 export { APP_ROOT, DATA_DIR, BACKUP_DIR, DB_BACKUP_DIR };
 
@@ -638,6 +639,16 @@ addColumnIfMissing('runs', 'check_ms', 'INTEGER');
 addColumnIfMissing('runs', 'check_attempt', 'INTEGER NOT NULL DEFAULT 0');
 addColumnIfMissing('runs', 'check_queue_id', 'INTEGER');
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS check_queue ON runs(check_queue_id) WHERE check_queue_id IS NOT NULL');
+
+// One optional risky-change review and one repair follow-up per person/MCP request.
+addColumnIfMissing('projects', 'review_paths', `TEXT NOT NULL DEFAULT '${DEFAULT_REVIEW_PATHS}'`);
+for (const [column, definition] of [
+  ['review_status', 'TEXT'], ['review_detail', 'TEXT'], ['review_agent', 'TEXT'], ['review_findings', 'TEXT'],
+  ['review_queue_id', 'INTEGER'], ['review_of', 'INTEGER'], ['review_repair_of', 'INTEGER'], ['request_run_id', 'INTEGER'],
+]) addColumnIfMissing('runs', column, definition);
+db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS review_queue ON runs(review_queue_id) WHERE review_queue_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS review_of_run ON runs(review_of) WHERE review_of IS NOT NULL;
+CREATE INDEX IF NOT EXISTS review_request ON runs(request_run_id);`);
 
 // Shown to the owner by the browser UI until they acknowledge it.
 if (opened.recovered) {

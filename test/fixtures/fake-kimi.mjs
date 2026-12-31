@@ -282,6 +282,15 @@ async function work(params, prompted) {
   if (text.startsWith('The app restarted while you were working.')) {
     text = process.env.FAKE_RESTART_WAIT ? '[fake:hang-hard]' : '[fake:echo] Continued after restart.';
   }
+  if (text.startsWith('SUBCREW RISK REVIEW')) {
+    if (process.env.FAKE_REVIEW_TAMPER) fs.writeFileSync(path.join(session.cwd, 'reviewer-write.txt'), 'must be restored');
+    if (process.env.FAKE_REVIEW_HANG) {
+      while (!cancelled.has(sid)) await sleep(100);
+      return { stopReason: 'cancelled' };
+    }
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: process.env.FAKE_REVIEW_ANSWER ?? '{"findings":[]}' } });
+    return { stopReason: 'end_turn' };
+  }
   // stand-in markers (feat/agent-stand-in): [fake:quota-days=N] or [fake:kimi-quota-days=N] (only Kimi): the quota of
   // every account is used up until N days from now (N may be a fraction).
   const quotaDays = text.match(/\[fake:(?:kimi-)?quota-days=(\d+(?:\.\d+)?)\]/);

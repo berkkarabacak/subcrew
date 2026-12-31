@@ -508,6 +508,12 @@ test('Member limits allow project work but hide owner data and protect other peo
   assert.equal((await edit('x'.repeat(501))).status, 400);
   assert.equal((await edit('  npm test  ')).json.check_command, 'npm test');
   assert.equal((await edit('')).json.check_command, '');
+  const paths = review_paths => call(web, 'PUT', '/api/projects/' + disposable.json.id, { cookie: memberCookie, body: { review_paths } });
+  assert.match(disposable.json.review_paths, /auth/);
+  assert.equal((await paths(' auth \n db ')).json.review_paths, 'auth\ndb');
+  assert.equal((await paths('')).json.review_paths, '');
+  assert.equal((await paths('x'.repeat(4001))).status, 400);
+  assert.equal((await paths(Array(41).fill('auth').join('\n'))).status, 400);
   assert.equal((await call(web, 'DELETE', `/api/projects/${disposable.json.id}`, {
     cookie: memberCookie, body: {},
   })).status, 200);

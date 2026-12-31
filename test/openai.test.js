@@ -159,7 +159,11 @@ const ended = (run) => until(async () => {
 }, `run ${run.runId} to end`);
 
 async function project(name, options = {}) {
-  return call('POST', '/api/projects', { name, folder: path.join(temp, 'projects', name), agent: 'openai', ...options });
+  const made = await call('POST', '/api/projects', { name, folder: path.join(temp, 'projects', name), agent: 'openai', ...options });
+  const db = database();
+  db.prepare("UPDATE projects SET review_paths = '' WHERE id = ?").run(made.id);
+  db.close();
+  return made;
 }
 
 function database() {

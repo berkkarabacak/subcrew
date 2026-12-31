@@ -71,7 +71,7 @@ Then hand over to the owner (section 6) and send the report (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/subcrew.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.10.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.11.0"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
@@ -243,6 +243,7 @@ cd /opt/agent-runner && git pull && deploy/run.sh
   `WAIT_IDLE_MINUTES=0 deploy/run.sh` to skip both the pause and the wait.
   If the script had to wait for work to finish, it repeats the container check before stopping the app.
   If that check fails to start, it ends the pause and leaves the app running.
+- Risky-change reviews run only on subscription agents after successful work and passing project checks. A restart during review marks it as not run instead of repeating it; queued repairs still start normally. An existing 1.10.0 database gets the starting path list automatically, and old backups get it on restore.
 - The app gives any remaining agents up to 20 seconds to stop. After startup, interrupted work continues in the
   same chat with fresh step and time limits. A request can resume automatically twice, and queued messages follow
   in order. Startup clears the pause, including after a rollback. If a deploy stops midway, the pause expires

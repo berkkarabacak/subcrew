@@ -310,6 +310,7 @@ test('send_message returns a queued ticket immediately during a deploy pause', a
 });
 
 test('messages sent while the agent works wait in its queue, and each one gets its own reply', async () => {
+  await tool('set_limits', { project: projectId, review_paths: '' });
   const first = await tool('send_message', { project: projectId, message: '[fake:wait=3000] [fake:echo] first', wait_seconds: 0 });
   assert.equal(first.status, 'working');
   assert.match(first.ticket, /^t_[0-9a-f]+$/);
@@ -597,7 +598,9 @@ test('steps and minutes per session: set when a project is made, changed later; 
   await tool('stop', { project: made.id });
   assert.equal((await tool('wait_for_reply', { ticket: slow.ticket, wait_seconds: 30 })).status, 'stopped');
 
-  for (const wrong of [{}, { check_command: 'x'.repeat(501) }, { check_command: 'a\nb' }, { steps: -1 }, { steps: 501 }, { steps: 2.5 }, { minutes: 1441 }, { budget_usd: 50 }]) {
+  assert.equal((await tool('set_limits', { project: made.id, review_paths: ' auth \n db ' })).review_paths, 'auth\ndb');
+  assert.equal((await tool('get_project', { project: made.id })).review_paths, 'auth\ndb');
+  for (const wrong of [{}, { review_paths: 'x'.repeat(4001) }, { review_paths: Array(41).fill('auth').join('\n') }, { check_command: 'x'.repeat(501) }, { check_command: 'a\nb' }, { steps: -1 }, { steps: 501 }, { steps: 2.5 }, { minutes: 1441 }, { budget_usd: 50 }]) {
     const r = await callTool('set_limits', { project: made.id, ...wrong });
     assert.ok(r.isError, `set_limits ${JSON.stringify(wrong)} must fail`);
   }
@@ -1878,7 +1881,7 @@ test('a multi-ticket wait sends combined progress every five seconds and applies
 // message must not be marked done: it starts the next session. Seen 2026-12-08: a review message handed over as a
 // session ended was never acted on.
 test('a message handed over while Kimi is busy with a turn of its own: it cannot be taken back, and the same session does it', async () => {
-  const made = await tool('create_project', { name: 'Zz Busy Kimi', agent: 'kimi', brief: 'A small page, checked by a background task.' });
+  const made = await tool('create_project', { name: 'Zz Busy Kimi', agent: 'kimi', brief: 'A small page, checked by a background task.', review_paths: '' });
   const first = await tool('send_message', { project: made.id, message: 'Build the page. [fake:wait=1000] [fake:own-turn=4000] [fake:echo] built', wait_seconds: 0 });
   assert.equal(first.status, 'working', JSON.stringify(first));
   const review = await tool('send_message', { project: made.id, message: 'Review the page. [fake:echo] reviewed', wait_seconds: 0 });
@@ -1924,7 +1927,7 @@ test('a message handed over while Kimi is busy with a turn of its own: it cannot
 // Kimi Code CLI quits by itself (a crash) while it works on a message it kept, where the app cannot see that work
 // (follow-up to PR #50): Kimi had the message, so it is not sent again, but it is not done either.
 test('Kimi Code CLI quits while it works on a message handed over: its ticket says failed, not done', async () => {
-  const made = await tool('create_project', { name: 'Zz Kimi Quits', agent: 'kimi', brief: 'A small page and a report.' });
+  const made = await tool('create_project', { name: 'Zz Kimi Quits', agent: 'kimi', brief: 'A small page and a report.', review_paths: '' });
   const first = await tool('send_message', { project: made.id, message: 'Build the page. [fake:wait=1000] [fake:own-turn=2500] [fake:echo] built', wait_seconds: 0 });
   assert.equal(first.status, 'working', JSON.stringify(first));
   const report = await tool('send_message', { project: made.id, message: 'Write the report. [fake:kimi-exits=1500]', wait_seconds: 0 });

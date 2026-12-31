@@ -509,7 +509,16 @@ export function resultHtml(run, reply, folder) {
       ${filesHtml(run.changed_files)}
     </details>
     ${testHtml(run)}
+    ${reviewHtml(run)}
   </div>`;
+}
+
+function reviewHtml(run) {
+  if (!run.review_status) return '';
+  if (run.review_status === 'findings') return `<span>Reviewed by ${esc(agentLabel(run.review_agent))}: ${run.review_findings_count} point${run.review_findings_count === 1 ? '' : 's'}, sent back once</span>`;
+  if (run.review_status === 'passed') return `<span>Reviewed by ${esc(agentLabel(run.review_agent))}: no problems found</span>`;
+  if (run.review_status === 'not_run') return `<span>Review not run: ${esc(run.review_detail)}</span>`;
+  return '';
 }
 
 function testHtml({ test_outcome, earlier_tests_failed, check_status, check_detail, check_ms, check_queue_id }) {
@@ -534,7 +543,7 @@ function renderTurnEnd(turn) {
   const r = turn.run;
   const starter = r.user_message ? `<span class="end-started">Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>` : '';
   if (r.status === 'running') {
-    const checking = r.check_status === 'queued' ? 'Waiting to run checks' : ['running', 'retrying'].includes(r.check_status) ? 'Running checks' : '';
+    const checking = ['queued', 'running'].includes(r.review_status) ? 'Reviewing risky changes' : r.check_status === 'queued' ? 'Waiting to run checks' : ['running', 'retrying'].includes(r.check_status) ? 'Running checks' : '';
     turn.end.innerHTML = (checking ? `<div class="end-row running">${checking}</div>` : '') + (starter ? `<div class="end-row running">${starter}</div>` : '') + answeredHtml(r);
     return;
   }

@@ -242,7 +242,7 @@ function normalizeChange(raw, context) {
   }
   if (type === 'create_project') {
     const input = cleanObject(change.project ?? change.values);
-    if ('check_command' in input) throw httpError(400, 'Set the check command in the project’s Setup tab.');
+    if ('check_command' in input || 'review_paths' in input) throw httpError(400, 'Set the check command and risky-change review paths in the project’s Setup tab.');
     if (!String(input.name ?? '').trim() || !Object.hasOwn(AGENTS, input.agent)) throw httpError(400, 'A new project needs a name and a known agent.');
     return { type, values: input };
   }
