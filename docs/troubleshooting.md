@@ -6,6 +6,7 @@
 | --- | --- |
 | The page says **"The app is not running"**, or there is no icon next to the clock | Double-click the **Claude Agent Runner** icon on the desktop (or `start.bat`). |
 | The icon next to the clock has a **red dot** | Click it to open the app, which shows what needs your attention. (Right-clicking the icon lists it too.) |
+| **This server has no internet connection.** | As an owner, open **Settings → More → Help and troubleshooting**. Check the internet connection on the computer running Subcrew and press **Check again**. |
 | A session failed with **"API key was rejected"** | Settings → **Claude** → **Replace** → **Save**. Use **Test** to check the saved key. |
 | OpenRouter rejected its key | Open **Settings → OpenRouter**, choose **Replace**, paste a working key and choose **Save**. |
 | OpenAI API rejected its key | Check or replace the key under **Settings → OpenAI API**. |
@@ -20,5 +21,13 @@
 | You want to reverse file changes | In the chat, choose **Undo** under that session (older sessions: **Runs** tab → click the session). |
 | `start.bat` shows an error | Check the internet connection and start it again. If it keeps failing, check `data\logs\setup.log`. Remove private details before sharing an excerpt with the person who gave you the app. |
 | Anything else | Settings → **More** → **Help and troubleshooting** shows a health check, **Open log folder**, **Restart app** and **Shut down app**. |
+
+### Checking the server’s internet connection
+
+Only owners see this check. Opening Help or pressing **Check again** checks GitHub and each provider you’ve set up (ChatGPT, Kimi, Antigravity, Claude, OpenAI API and OpenRouter). The server sends the requests together over HTTPS, without credentials, and waits up to five seconds. It never repeats the check in the background.
+
+**Reachable** means the service answered, even if it returned an error. It doesn’t confirm that your sign-in or key works. If only one service is **Not reachable**, check that service and whether the server’s network allows it. If none answers, Subcrew shows **This server has no internet connection.**
+
+On Home, **Needs you** shows the same warning when a recent session failed with a connection error or got stuck reconnecting. Home uses the session record and makes no connection check. Open Help to check whether the server is back online.
 
 For server problems see [the administrator guide](../deploy/HANDOVER.md#8-everyday). For a bug, [open an issue](https://github.com/berkkarabacak/subcrew/issues/new) with your version, operating system, steps and expected result. Remove personal data and credentials.

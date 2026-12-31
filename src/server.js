@@ -48,6 +48,7 @@ import { mountControlMcp } from './controlMcp.js';
 import { pictureSettingsChanged, startPictures, shutdownPictures } from './pictureQueue.js';
 import { mountPublicApi } from './publicApi.js';
 import { loadCredits } from './credits.js';
+import { checkConnectivity, sessionLostConnection } from './connectivity.js';
 import { mountVoice } from './voice.js';
 import {
   listEntries, getEntry, memoryStore, searchMemory, entryHistory, historyVersion, ensureStandardEntries,
@@ -261,7 +262,7 @@ function currentPullRequest(project) {
   return { number: pr.number, url: `https://github.com/${repo}/pull/${pr.number}` };
 }
 
-function projectSummary({ pending_handover, ...p }) {
+function projectSummary({ pending_handover, ...p }, { home = false } = {}) {
   const { label, long, billing } = projectAgent(p.agent);
   const runBlockedReason = projectRunBlock(p.agent);
   const last = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1").get(p.id);
@@ -286,7 +287,11 @@ function projectSummary({ pending_handover, ...p }) {
     run_blocked_reason: runBlockedReason ?? undefined,
     schedule_text: describeSchedule(p.schedule),
     next_run: nextRunFor(p),
-    last_run: last ? { id: last.id, status: last.status, started_at: last.started_at, ended_at: last.ended_at, cost_usd: last.cost_usd, model: last.model, conversation_id: last.conversation_id } : null,
+    last_run: last ? {
+      id: last.id, status: last.status, started_at: last.started_at, ended_at: last.ended_at,
+      cost_usd: last.cost_usd, model: last.model, conversation_id: last.conversation_id,
+      ...(home && sessionLostConnection(last) && { no_internet: true }),
+    } : null,
     sidebar_conversation_id: p.conversation_id ?? (last ? db.prepare(`
       SELECT r.conversation_id FROM runs r
       LEFT JOIN conversation_meta m ON m.project_id = r.project_id AND m.conversation_id = r.conversation_id
@@ -672,6 +677,11 @@ app.delete(accountLogin, browserLogin(cancelLogin));
 app.get('/api/templates', wrap(() => ({ brief: BRIEF_TEMPLATE, task_prompt: DEFAULT_TASK_PROMPT })));
 
 app.get('/api/diagnostics', wrap(async () => ({ ...await diagnostics(), paused_since: pausedSince() })));
+// Help only. Move uses the local diagnostics above. Guests and Members cannot access /api/diagnostics/*.
+app.get('/api/diagnostics/connectivity', wrap((req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return checkConnectivity();
+}));
 
 app.post('/api/open', wrap((req) => {
   desktopOnly();
@@ -743,7 +753,8 @@ app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'toda
 app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query, { history: true }), labels: 'owner', availabilityNow: availabilityFacts() })));
 
 app.get('/api/projects', wrap((req) => {
-  const projects = listProjects().map(projectSummary);
+  const home = req.query.home === '1' && (!SERVER_MODE || req.session?.role === 'owner');
+  const projects = listProjects().map(p => projectSummary(p, { home }));
   if (req.query.live === '1') {
     for (const p of projects) if (p.active_run_id) p.live = liveSession(p);
   }

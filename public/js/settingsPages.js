@@ -1,5 +1,6 @@
 import { $, $$, api, attempt, confirmModal, esc, fmtCost, fmtTime, timeAgo, toast } from './util.js';
 import { alertsPage, wireAlerts } from './alerts.js';
+import { canSeeConnectivity, NO_INTERNET } from './connectivity.js';
 import { SETTINGS_PAGES } from './settingsCatalog.js';
 import { appearanceControl, commandBox, instantRow, numberControl, pageRow, settingRow, settingsSection, switchControl, wireCopyButtons, wireInstantSettings } from './settingsUi.js';
 // feat/idle-projects
@@ -446,7 +447,8 @@ function wireMove(root) {
   showOutsideProjects();
 }
 
-function helpPage({ serverMode, canRestart }) {
+function helpPage(context) {
+  const { serverMode, canRestart } = context;
   const action = (row, id, name, style, detail) => pageRow('help', row, { control: button(id, name, style), detail });
   const actions = [
     ...(serverMode ? [] : [action('logs', 'open-logs', 'Open log folder'), action('open-data', 'open-data', 'Open data folder')]),
@@ -455,10 +457,37 @@ function helpPage({ serverMode, canRestart }) {
       '<p class="settings-note">Start it again from the Claude Agent Runner desktop icon or start.bat.</p>')]),
   ];
   return settingsSection('Status', '<div id="diag" aria-live="polite"><p class="settings-note">Checking…</p></div>') +
+    (canSeeConnectivity(context) ? settingsSection('Internet connection',
+      '<div id="connections" aria-live="polite"></div>' + button('check-connections', 'Check again', 'small')) : '') +
     (actions.length ? settingsSection('Actions', actions.join('')) : '');
 }
 
-function wireHelp(root, { shutdown, onRows }) {
+function wireConnectivity(root) {
+  const results = $('#connections', root);
+  const button = $('#check-connections', root);
+  async function check() {
+    button.disabled = true;
+    results.innerHTML = '<p class="settings-note">Checking…</p>';
+    try {
+      const providers = await api('GET', '/api/diagnostics/connectivity');
+      const offline = providers.length && providers.every(p => !p.reachable);
+      results.innerHTML = (offline ? `<p class="field-msg bad">${NO_INTERNET}</p>` : '') +
+        providers.map(({ name, reachable }) => settingRow({
+          name, control: reachable ? '<span class="field-msg ok">Reachable</span>' : '<span class="field-msg bad">Not reachable</span>',
+        })).join('');
+    } catch {
+      results.innerHTML = '<p class="settings-note field-msg bad">Could not check the server’s connection.</p>';
+    } finally {
+      button.disabled = false;
+    }
+  }
+  button.onclick = check;
+  check();
+}
+
+function wireHelp(root, context) {
+  const { shutdown, onRows } = context;
+  if (canSeeConnectivity(context)) wireConnectivity(root);
   const diag = $('#diag', root);
   api('GET', '/api/diagnostics').then((d) => {
     const fact = (id, value) => pageRow('help', id, { control: value });

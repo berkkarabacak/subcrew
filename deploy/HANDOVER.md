@@ -223,7 +223,17 @@ version when the owner asks with `deploy/release.sh` (next part), or without any
 cd /opt/agent-runner && git pull && deploy/run.sh
 ```
 
-- After building the image, `deploy/run.sh` runs `docker exec agent-runner node src/cli.js pause-new-work`.
+- Before pausing the app, `deploy/run.sh` starts a temporary container from the new image on the app's Docker
+  network, without the data folder. Docker publishes port 4280 on a free port on `127.0.0.1`. The container
+  has three seconds to reach GitHub over HTTPS. Any HTTP reply counts. If only internet access fails, the
+  script warns and continues. The script allows six seconds for the whole check and removes the test container.
+- **If the test container cannot start**, the release stops and the running app stays in place. A firewall
+  restart can erase [Docker's network rules](https://docs.docker.com/engine/network/firewall-iptables/).
+  Then new containers with published ports can fail even while the old ones work. Restarting Docker with
+  `systemctl restart docker` restores the rules. Plan this first because a restart
+  [can interrupt other containers](https://docs.docker.com/engine/daemon/live-restore/). Retry the release by hand.
+  `SKIP_DEPLOY_PREFLIGHT=1` skips this protection for one invocation only. It is never saved in `run.env`.
+- After the check, `deploy/run.sh` runs `docker exec agent-runner node src/cli.js pause-new-work`.
   Running sessions finish normally and new messages queue up. Keep going waits. Each project with a schedule
   due during the pause runs once after it ends, provided it is still the same day in that project's time zone.
   Settings → Help shows when the pause began. An older version without the command only waits for idle.
@@ -231,6 +241,8 @@ cd /opt/agent-runner && git pull && deploy/run.sh
   minutes. The number includes running sessions and an extra one during a backup restore. The wait ends at zero
   or after 60 minutes. For one update, use `WAIT_IDLE_MINUTES=15 deploy/run.sh` to change the limit or
   `WAIT_IDLE_MINUTES=0 deploy/run.sh` to skip both the pause and the wait.
+  If the script had to wait for work to finish, it repeats the container check before stopping the app.
+  If that check fails to start, it ends the pause and leaves the app running.
 - The app gives any remaining agents up to 20 seconds to stop. After startup, interrupted work continues in the
   same chat with fresh step and time limits. A request can resume automatically twice, and queued messages follow
   in order. Startup clears the pause, including after a rollback. If a deploy stops midway, the pause expires
@@ -320,8 +332,13 @@ checks (the "CI" workflow) is brought to this server by itself.
   server's line from `ssh-keyscan -t ed25519 <address>`) and `APP_URL` (the app's address).
 - It adds the user `agent-runner-deploy`, without a password. Its key can only start
   `/usr/local/sbin/agent-runner-deploy <commit>`, as root through one sudo rule: no shell, no other command.
-- An update only takes a commit of GitHub's `main` that is newer than the one running. It runs `deploy/run.sh` and
-  `deploy/smoke-test.sh` immediately. If either fails, it puts the previous version back.
+- An update only takes a commit of GitHub's `main` that is newer than the one running. Both this path and
+  `deploy/release.sh` use the installed `agent-runner-deploy` helper. It runs `deploy/run.sh` and then
+  `deploy/smoke-test.sh`. If the test container cannot start, the helper restores the previous checkout
+  without restarting the app. A failed smoke test still rolls back the app.
+- **Upgrading an existing helper** — Before the first automatic release with this check, refresh the installed
+  copy from the updated scripts as root. Older helpers try to restart the app after every failure.
+  Run `install -m 755 -o root -g root deploy/auto-deploy.sh /usr/local/sbin/agent-runner-deploy` from the updated checkout.
 - The local smoke test ends with `docker exec agent-runner node src/cli.js agent-check --changed`. A remote
   `BASE` skips this step. Set `SKIP_AGENT_CHECK=1` for one local smoke test or add that line to
   `/etc/agent-runner/run.env` for automatic updates and commands run through sudo. Remove the line to re-enable checks.
