@@ -72,7 +72,7 @@ const LIST_LIMIT = 500;
 export const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: the subscriptions ChatGPT (agent "codex"), Kimi ("kimi") and Antigravity ("antigravity", a Google AI plan), and the paid OpenAI API ("openai"), Claude ("claude") and OpenRouter ("openrouter"). Their work uses the app's accounts. A project is a folder one agent works in, plus a memory (brief, plan, progress notes) kept between its sessions.
 
 - Several people may share this app. Please only work on projects the user named or that you created, and ask the user before undo or turning a schedule or keep going on.
-- Start with list_projects. Continue the chat for a follow-up on the same change. For a new task in the same code, send_message with new_chat: true in an existing project. Use a new project only for other code or simultaneous work in separate files. Use several agents on one task only for independent parts.
+- Start with list_projects. Continue the chat for a follow-up on the same change. For a new task in the same code, send_message with new_chat: true in an existing project. Send each whole job as one message to one agent. Use several agents only for separate repositories or separate jobs, never to split one job to save time or tokens. Use a new project for other code or simultaneous separate jobs.
 - For a repo, use create_project with force_new: false to suggest reuse before cloning. Pass from (project ID or "chat:ID") for the last hand-over. To use the owner's agent and backup, give create_project a level (easy, medium or hard).
 - Before you choose an agent, read status: each agent's credits and each level's suggested_order. Prefer subscriptions; agent "suggested" takes the top subscription (a paid agent only with allow_paid). Details in CLAUDE_CODE.md.
 - Never switch a project to another agent yourself in the middle of a conversation: start a new project, or new_chat in a project made for that agent.
@@ -127,6 +127,7 @@ const scheduleField = z
 const stepsField = z.number().int().min(0).max(500);
 const minutesField = z.number().int().min(0).max(24 * 60);
 const checkField = z.string().max(500).optional().describe('Shell command to check changed files after successful sessions, e.g. npm test. Empty turns it off.');
+const reviewField = z.string().max(4000).optional().describe('Risky path patterns for one subscription-agent review after checks pass, one per line. Empty turns review off.');
 const LIMIT_NEXT =
   'Its changes so far are in the folder. Send a message such as "Continue where you stopped." to let it go on; set_limits gives the next sessions more steps or minutes.';
 const STUCK_NEXT =
@@ -190,7 +191,7 @@ function itemsIn(folder) {
 // ---------- Sessions and replies ----------
 
 const getRun = db.prepare('SELECT * FROM runs WHERE id = ?');
-const lastRun = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1");
+const lastRun = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' AND review_of IS NULL ORDER BY id DESC LIMIT 1");
 const runLogs = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
 const firstUserSeq = db.prepare("SELECT MIN(seq) AS seq FROM run_logs WHERE run_id = ? AND type = 'user'");
 
@@ -287,13 +288,13 @@ function newTicket({ kind, projectId, runId = null, queueId = null }) {
 
 // Suggestions use only local, indexed state. They must never depend on a clone, a model or agent readiness.
 const reuseCandidates = db.prepare(`SELECT p.id, p.name, COALESCE((
-    SELECT ended_at FROM runs WHERE project_id = p.id AND status != 'skipped' ORDER BY id DESC LIMIT 1
+    SELECT ended_at FROM runs WHERE project_id = p.id AND status != 'skipped' AND review_of IS NULL ORDER BY id DESC LIMIT 1
   ), p.created_at) AS recent FROM projects p
   WHERE github_repo = ? COLLATE NOCASE AND agent = ? AND home_agent IS NULL AND picture_provider IS NULL
     AND (? IS NULL OR github_base = ?) AND NOT EXISTS (SELECT 1 FROM chat_queue WHERE project_id = p.id)
   ORDER BY recent DESC, p.id DESC`);
 const recentSessions = db.prepare(`SELECT turns, input_tokens FROM runs
-  WHERE conversation_id = ? AND project_id = ? AND status NOT IN ('running', 'skipped') ORDER BY id DESC LIMIT 10`);
+  WHERE conversation_id = ? AND project_id = ? AND status NOT IN ('running', 'skipped') AND review_of IS NULL ORDER BY id DESC LIMIT 10`);
 const hasQueue = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? LIMIT 1');
 
 function reuseHint(repo, agent, base) {
@@ -324,7 +325,7 @@ const chatProgress = db.prepare(`SELECT r.project_id, r.agent_note, h.id AS edit
   LEFT JOIN conversation_meta c ON c.conversation_id = r.conversation_id
   LEFT JOIN memory_history h ON h.project_id = r.project_id AND h.path = '/memories/progress.md'
     AND h.changed_by = 'run #' || r.id
-  WHERE r.conversation_id = ? AND c.deleted_at IS NULL AND r.status != 'running'
+  WHERE r.conversation_id = ? AND c.deleted_at IS NULL AND r.status != 'running' AND r.review_of IS NULL
     AND (h.id IS NOT NULL OR r.agent_note IS NOT NULL)
   ORDER BY r.id DESC, h.id DESC LIMIT 1`);
 const nextProgressEdit = db.prepare(`SELECT previous_content FROM memory_history
@@ -361,6 +362,17 @@ export async function sendMessageTicket(p, { message, new_chat, from }, helpers)
 
 const unknownTicket = (ticket) => `Unknown ticket "${ticket}". Call wait_for_reply with the project, or read the reply with get_conversation.`;
 
+function reviewFacts(run) {
+  if (run?.review_status === 'findings') {
+    let count = 0;
+    try { count = JSON.parse(run.review_findings ?? '[]').length; } catch { /* invalid old data: still say findings */ }
+    return { review: 'findings', review_count: count, review_note: run.review_detail ?? undefined };
+  }
+  if (run?.review_status === 'passed') return { review: 'passed' };
+  if (run?.review_status === 'not_run') return { review: 'not_run', review_note: run.review_detail ?? undefined };
+  return {};
+}
+
 function checkFacts(run) {
   if (run?.check_status === 'failed') return { check: 'failed', check_excerpt: clip(run.check_detail, 600) };
   if (run?.check_status === 'passed') return { check: 'passed' };
@@ -371,9 +383,10 @@ function checkFacts(run) {
 function ticketTurn(runId, seq) {
   let run = getRun.get(runId);
   while (run) {
-    if (run.check_queue_id) {
-      const delivery = queueDelivery(run.check_queue_id);
-      if (!delivery) return { queueId: run.check_queue_id };
+    if (run.check_queue_id || run.review_queue_id) {
+      const queueId = run.check_queue_id ?? run.review_queue_id;
+      const delivery = queueDelivery(queueId);
+      if (!delivery) return { queueId };
       run = getRun.get(delivery.runId);
       seq = delivery.seq;
       continue;
@@ -418,15 +431,15 @@ function checkTicket(t, helpers, detail) {
       const { run, turn, answered, more } = found;
       const { reply, earlier, toolCalls, notes } = describeTurn(turn);
       const progress = { tool_calls_so_far: toolCalls, latest_message: clip(turn.filter((l) => l.type === 'assistant').at(-1)?.content, 1500) };
-      if ((run.check_status || p.github_repo) && run.status === 'running' && answered) {
-        return waiting({ status: 'working', ...progress, latest_message: reply, note: run.check_status ? 'The agent replied. Waiting for the project checks.' : 'The agent replied. The session and GitHub save are still finishing.' });
+      if ((run.check_status || run.review_status || p.review_paths || p.github_repo) && run.status === 'running' && answered) {
+        return waiting({ status: 'working', ...progress, latest_message: reply, note: run.review_status ? 'The agent replied. Waiting for the risky-change review and any repair.' : run.check_status ? 'The agent replied. Waiting for the project checks.' : 'The agent replied. The session and GitHub save are still finishing.' });
       }
       if (run.status === 'interrupted' && !answered) return waiting({ status: 'working', ...progress, note: run.error });
       if (answered || run.status !== 'running') {
         const earlierNote = earlierMessages('reply', detail && earlier);
         const data = drop({
           ...base,
-          ...checkFacts(run),
+          ...checkFacts(run), ...reviewFacts(run),
           status: answered && !run.check_status ? 'done' : outcome(run.status),
           reply: reply || (answered ? '(the agent gave no text reply)' : undefined),
           ...earlierNote,
@@ -484,7 +497,7 @@ function checkTicket(t, helpers, detail) {
     const { reply, earlier } = describeTurn(turn);
     const status = run.status === 'interrupted' && answered ? 'done' : outcome(run.status);
     const earlierNote = earlierMessages('reply', detail && earlier);
-    return final({ status, ...checkFacts(run), reply: reply || run.summary || '(no text reply)', ...earlierNote, ...standInFacts(p, run, earlierNote.note), session: sessionFacts(run, helpers, detail, found.logs) });
+    return final({ status, ...checkFacts(run), ...reviewFacts(run), reply: reply || run.summary || '(no text reply)', ...earlierNote, ...standInFacts(p, run, earlierNote.note), session: sessionFacts(run, helpers, detail, found.logs) });
   }
 
   // "idle": the project's agent, until it has nothing left to do.
@@ -512,7 +525,7 @@ function checkTicket(t, helpers, detail) {
   const forLater = waitingForAgentCount(p, forAgent);
   return final({
     status: 'idle',
-    ...checkFacts(last),
+    ...checkFacts(last), ...reviewFacts(last),
     last_message: detail ? clip(lastMessage?.content ?? restartRequest(last), 2000) : undefined,
     last_reply: reply || last.summary || logs.filter((l) => l.type === 'assistant').at(-1)?.content,
     ...earlierNote,
@@ -845,7 +858,7 @@ function buildServer(helpers, viewOnly) {
     { project: projectRef },
     async ({ project }) => {
       const p = resolveProject(project);
-      return { ...projectFacts(p, helpers, { initializeMemory: !viewOnly }), check_command: p.check_command };
+      return { ...projectFacts(p, helpers, { initializeMemory: !viewOnly }), check_command: p.check_command, review_paths: p.review_paths };
     },
     readOnly
   );
@@ -878,10 +891,11 @@ function buildServer(helpers, viewOnly) {
         .optional()
         .describe(`Thinking effort for Kimi (${KIMI_EFFORTS.join(', ')}, default max), ChatGPT and OpenAI API (${CODEX_EFFORTS.join(', ')}, default high), or Antigravity (${EFFORTS.antigravity.options.join(', ')}, plus other levels shown in status).`),
       check_command: checkField,
+      review_paths: reviewField,
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
-    async ({ name, agent, level, allow_paid, brief, folder, repo, base, force_new, from, schedule, schedule_on, model, effort, steps, minutes, check_command }) => {
+    async ({ name, agent, level, allow_paid, brief, folder, repo, base, force_new, from, schedule, schedule_on, model, effort, steps, minutes, check_command, review_paths }) => {
       // feat/agent-credits: agent "suggested" takes the top suggestion for the level now (status suggested_order).
       const wantsSuggestion = agent === 'suggested';
       if (!wantsSuggestion && Boolean(agent) === Boolean(level)) throw new Error('Give either agent or level.');
@@ -914,7 +928,7 @@ function buildServer(helpers, viewOnly) {
         if (known && !known.includes(model)) throw new Error(`There is no ${agent} model "${model}". Available: ${known.join(', ')}.`);
       }
       let created = await helpers.createProjectFromBody(
-        { name, agent, brief, folder, repo, base, model, effort, check_command, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on), task_level: level },
+        { name, agent, brief, folder, repo, base, model, effort, check_command, review_paths, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on), task_level: level },
         { appFolder: true, changedBy: 'Claude Code', attribution: helpers.attribution }
       );
       if (handover) setProjectFields(created.id, { pending_handover: handover });
@@ -944,6 +958,7 @@ function buildServer(helpers, viewOnly) {
         next: `Give the agent its first task with send_message (project ${created.id}).`,
       });
       result.check_command = created.check_command;
+      result.review_paths = created.review_paths;
       if (!choice) return result;
       const agentStatus = agent === 'openrouter' && !created.model ? await listOpenRouterModels().catch(() => null) : choice.status;
       return {
@@ -991,22 +1006,25 @@ function buildServer(helpers, viewOnly) {
     {
       project: projectRef,
       check_command: checkField,
+      review_paths: reviewField,
       steps: z.union([stepsField, z.literal('default')]).optional().describe('1 to 500, 0 for no limit, or "default"'),
       minutes: z.union([minutesField, z.literal('default')]).optional().describe('1 to 1440, 0 for no limit, or "default"'),
     },
-    async ({ project, steps, minutes, check_command }) => {
+    async ({ project, steps, minutes, check_command, review_paths }) => {
       const p = resolveProject(project);
       const body = {};
       if (check_command !== undefined) body.check_command = check_command;
+      if (review_paths !== undefined) body.review_paths = review_paths;
       if (steps !== undefined) body.turn_limit = steps === 'default' ? null : steps;
       if (minutes !== undefined) body.max_minutes = minutes === 'default' ? null : minutes;
-      if (!Object.keys(body).length) throw new Error('Give "steps", "minutes" or "check_command".');
+      if (!Object.keys(body).length) throw new Error('Give "steps", "minutes", "check_command" or "review_paths".');
       const s = await helpers.updateProjectFromBody(p, body);
       const limits = limitsOf(p.agent, s.limits);
       console.log(`Claude Code changed the limits of the project "${s.name}": ${limits.steps} steps, ${limits.minutes} minutes per session.`);
       return {
         project: s.name,
         check_command: s.check_command,
+        review_paths: s.review_paths,
         limits_per_session: limits,
         note: s.active_run_id ? 'The session that is working now keeps the limits it started with; the new ones apply from the next session.' : undefined,
       };
@@ -1049,7 +1067,7 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'wait_for_reply',
-    "Waits for one ticket or a list of up to 10 tickets, including after an app restart. Waits for project checks and automatic fixes. Finished replies include check (passed, failed or not_run) and check_excerpt on failure. With a list, results are in input order and still_waiting holds the tickets to follow. You can also give the project to wait until its agent has nothing left to do and see its last reply.",
+    "Waits for one ticket or a list of up to 10 tickets, including after an app restart. Waits for project checks and automatic fixes. Finished replies include check and review (passed, findings or not_run), with counts and short reasons. With a list, results are in input order and still_waiting holds the tickets to follow. You can also give the project to wait until its agent has nothing left to do and see its last reply.",
     { ticket: z.string().optional(), tickets: z.array(z.string()).max(10).optional(), project: projectRef.optional(), wait_seconds: waitField, wait_for: waitMode, detail: replyDetail },
     async ({ ticket, tickets, project, wait_seconds, wait_for, detail }, extra) => {
       if (tickets) {
@@ -1115,7 +1133,7 @@ function buildServer(helpers, viewOnly) {
       const p = resolveProject(project);
       const cid = conversation_id ?? p.conversation_id;
       if (!cid) return { project: p.name, note: 'There is no conversation yet. Start one with send_message.' };
-      const { runs, earlier } = conversationRuns(p.id, cid, { limit: last_sessions ?? 5 });
+      const { runs, earlier } = conversationRuns(p.id, cid, { limit: last_sessions ?? 5, reviews: false });
       if (!runs.length) throw new Error(`The project "${p.name}" has no conversation ${cid}.`);
       return drop({
         project: p.name,

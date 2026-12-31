@@ -30,8 +30,8 @@ export const KEEP_GOING_NOTES = {
 
 // Sessions of the project since keep going was last turned on, newest first (skipped ones never count).
 const runsSince = db.prepare(`SELECT id, trigger, status, error, changed_files, memory_written, restart_from, started_at, ended_at
-  FROM runs WHERE project_id = ? AND status != 'skipped' AND started_at > ? ORDER BY id DESC LIMIT 50`);
-const lastEnd = db.prepare("SELECT MAX(ended_at) AS at FROM runs WHERE project_id = ? AND status NOT IN ('running', 'skipped') AND ended_at IS NOT NULL");
+  FROM runs WHERE project_id = ? AND status != 'skipped' AND started_at > ? AND review_of IS NULL ORDER BY id DESC LIMIT 50`);
+const lastEnd = db.prepare("SELECT MAX(ended_at) AS at FROM runs WHERE project_id = ? AND status NOT IN ('running', 'skipped') AND ended_at IS NOT NULL AND review_of IS NULL");
 const anyQueued = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? LIMIT 1');
 // Automatic sessions since the start of the day, also those from before keep going was last turned on (switching it
 // off and on does not start a new day).
@@ -40,7 +40,7 @@ const automaticToday = db.prepare(`SELECT COUNT(*) AS n FROM runs WHERE project_
 const automaticRunning = db.prepare("SELECT COUNT(*) AS n FROM runs WHERE trigger = 'continue' AND status = 'running'");
 // Longest without a session first, so that the parallel cap does not always favour the same projects.
 const keepGoingProjects = db.prepare(`SELECT p.id FROM projects p
-  LEFT JOIN (SELECT project_id, MAX(ended_at) AS ended FROM runs WHERE status != 'skipped' GROUP BY project_id) r ON r.project_id = p.id
+  LEFT JOIN (SELECT project_id, MAX(ended_at) AS ended FROM runs WHERE status != 'skipped' AND review_of IS NULL GROUP BY project_id) r ON r.project_id = p.id
   WHERE p.keep_going = 1 ORDER BY COALESCE(r.ended, ''), p.id`);
 
 /**

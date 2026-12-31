@@ -7,6 +7,7 @@ import { SYSTEM_TIMEZONE, getSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR, PROJECTS_DIR, isInside, samePath, canonicalPath } from './paths.js';
 import { EFFORTS } from '../public/js/agents.js';
 import { validEffortId, LEVELS } from '../public/js/taskLevels.js';
+import { reviewPaths, DEFAULT_REVIEW_PATHS } from './reviewPolicy.js';
 // feat/activity-log: a deleted project's days stay in the daily history.
 import { snapshotProjectDays, keepDeletedProjectRows } from './dailyStats.js';
 
@@ -64,7 +65,7 @@ export const isSubscription = (agent) => projectAgent(agent)?.billing === 'subsc
 
 // Columns the owner may change after creation. The ordinary Setup route still removes "agent"; the voice action allows it.
 const COLUMNS = [
-  'name', 'folder', 'task_prompt', 'check_command', 'agent', 'model', 'effort', 'provider_sort', 'schedule', 'timezone', 'enabled', 'restore_mode',
+  'name', 'folder', 'task_prompt', 'check_command', 'review_paths', 'agent', 'model', 'effort', 'provider_sort', 'schedule', 'timezone', 'enabled', 'restore_mode',
   'fresh_every', 'turn_limit', 'budget_usd', 'max_minutes',
   // feat/idle-projects: when nothing waits, continue the plan by itself (src/keepGoing.js).
   'keep_going',
@@ -135,6 +136,7 @@ export function checkCommand(value = '') {
 }
 
 function serialize(key, value, agent) {
+  if (key === 'review_paths') return reviewPaths(value);
   if (key === 'check_command') return checkCommand(value);
   if (key === 'schedule') return JSON.stringify(value);
   if (key === 'folder') return storeFolder(value);
@@ -173,8 +175,8 @@ export function createProject(data, { id = null, restoring = false } = {}) {
   if (id != null && !(Number.isSafeInteger(id) && id > lastProjectNumber() && id <= MAX_PROJECT_NUMBER)) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(
-      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, github_repo, github_base, created_by_kind, created_by, created_by_id, created_by_user_id, created_at, task_level, check_command)
-       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, github_repo, github_base, created_by_kind, created_by, created_by_id, created_by_user_id, created_at, task_level, check_command, review_paths)
+       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       ...(id == null ? [] : [id]),
@@ -202,7 +204,8 @@ export function createProject(data, { id = null, restoring = false } = {}) {
       data.created_by_user_id ?? null,
       now(),
       LEVELS.includes(data.task_level) ? data.task_level : null,
-      restoring ? '' : checkCommand(data.check_command)
+      restoring ? '' : checkCommand(data.check_command),
+      reviewPaths(data.review_paths)
     );
   return getProject(Number(res.lastInsertRowid));
 }

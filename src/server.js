@@ -30,6 +30,7 @@ import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
 import { checkCommand, listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
+import { reviewPaths, DEFAULT_REVIEW_PATHS } from './reviewPolicy.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
 // feat/activity-log: the daily history and the activity report.
@@ -218,6 +219,7 @@ function runRow(r) {
   if (!r) return null;
   const changed = parseJson(r.changed_files, null);
   const restoreRef = parseJson(r.restore_ref, null);
+  const reviewParent = r.review_of == null ? null : db.prepare('SELECT review_status, review_detail, review_findings FROM runs WHERE id = ?').get(r.review_of);
   const branchIsCurrent = !r.github_branch || db.prepare('SELECT github_branch FROM conversation_meta WHERE conversation_id = ?')
     .get(r.conversation_id)?.github_branch === r.github_branch;
   return {
@@ -226,6 +228,10 @@ function runRow(r) {
     started_by_label: attributionText(r),
     changed_files: changed,
     changed_count: changed ? changed.added.length + changed.changed.length + changed.removed.length : null,
+    review_findings_count: r.review_status === 'findings' ? (parseJson(r.review_findings, [])?.length ?? 0) : 0,
+    review_result: reviewParent ? {
+      status: reviewParent.review_status, detail: reviewParent.review_detail, findings: parseJson(reviewParent.review_findings, []),
+    } : null,
     memory_written: parseJson(r.memory_written, []),
     restore_ref: restoreRef ? { type: restoreRef.type, commit: restoreRef.commit, warning: restoreRef.warning, files: restoreRef.files } : null,
     restore_available: branchIsCurrent && restorePointAvailable(restoreRef),
@@ -265,7 +271,7 @@ function currentPullRequest(project) {
 function projectSummary({ pending_handover, ...p }, { home = false } = {}) {
   const { label, long, billing } = projectAgent(p.agent);
   const runBlockedReason = projectRunBlock(p.agent);
-  const last = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1").get(p.id);
+  const last = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' AND review_of IS NULL ORDER BY id DESC LIMIT 1").get(p.id);
   let folderExists = false;
   let hasIndex = false;
   try {
@@ -295,7 +301,7 @@ function projectSummary({ pending_handover, ...p }, { home = false } = {}) {
     sidebar_conversation_id: p.conversation_id ?? (last ? db.prepare(`
       SELECT r.conversation_id FROM runs r
       LEFT JOIN conversation_meta m ON m.project_id = r.project_id AND m.conversation_id = r.conversation_id
-      WHERE r.project_id = ? AND r.conversation_id IS NOT NULL AND m.deleted_at IS NULL
+      WHERE r.project_id = ? AND r.conversation_id IS NOT NULL AND m.deleted_at IS NULL AND r.review_of IS NULL
       ORDER BY r.id DESC LIMIT 1
     `).get(p.id)?.conversation_id ?? null : null),
     pull_request: currentPullRequest(p),
@@ -311,6 +317,7 @@ function projectSummary({ pending_handover, ...p }, { home = false } = {}) {
     // home_agent).
     agent_note: standInText(p) ?? undefined,
     home_agent_long: p.home_agent ? projectAgent(p.home_agent)?.long : undefined,
+    default_review_paths: DEFAULT_REVIEW_PATHS,
     // feat/idle-projects: whether it has nothing to do now, since when and why; keep_going comes with the project row.
     idle: idle.idle,
     idle_since: idle.idle_since,
@@ -826,6 +833,7 @@ function newProjectFolder(name, base = PROJECTS_DIR) {
 async function createProjectFromBody(input, { appFolder = false, changedBy = 'owner', attribution = COMPUTER_ATTRIBUTION } = {}) {
   const body = { ...input };
   checkCommand(body.check_command);
+  reviewPaths(body.review_paths);
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
   if (!Object.hasOwn(AGENTS, body.agent)) throw httpError(400, 'Choose ChatGPT, Kimi, Antigravity, OpenAI API, Claude or OpenRouter for this project.');
@@ -871,7 +879,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
 // Desktop also accepts local scripts. Require the browser session for executable settings.
 // Control MCP uses its own write authorization. Project agents only get memory tools.
 function checkCommandAccess(req, res, next) {
-  if (Object.hasOwn(req.body ?? {}, 'check_command')) return requireBrowser(req, res, next);
+  if (Object.hasOwn(req.body ?? {}, 'check_command') || Object.hasOwn(req.body ?? {}, 'review_paths')) return requireBrowser(req, res, next);
   next();
 }
 
@@ -886,6 +894,7 @@ app.get('/api/projects/:id', wrap(async (req) => {
 async function updateProjectFromBody(current, input, { allowAgentChange = false } = {}) {
   const body = { ...input };
   checkCommand(body.check_command);
+  reviewPaths(body.review_paths);
   const changingAgent = allowAgentChange && 'agent' in body && body.agent !== current.agent;
   if (changingAgent && current.home_agent) throw httpError(400, 'Wait until the project’s own agent is back before changing its agent.');
   if (changingAgent && activeRunId(current.id)) throw httpError(409, 'The project is working right now. Change its agent when the session has ended.');
@@ -1045,7 +1054,7 @@ function checkResult(project, body, conversationId = project.conversation_id) {
   if (expected !== conversationId || project.conversation_id !== expected || projectFolderBusy(project.id) ||
       (body.expected_folder != null && body.expected_folder !== project.folder) ||
       (body.expected_last_run_id != null && body.expected_last_run_id !== db.prepare(
-        'SELECT MAX(id) AS id FROM runs WHERE project_id = ? AND conversation_id = ?').get(project.id, expected).id)) {
+        'SELECT MAX(id) AS id FROM runs WHERE project_id = ? AND conversation_id = ? AND review_of IS NULL').get(project.id, expected).id)) {
     throw httpError(409, 'The project has changed or is busy. Check the latest session first.');
   }
 }
@@ -1812,7 +1821,7 @@ try {
 }
 recordAppStart(getSetting('heartbeat'));
 startAlerts();
-recoverInterruptedRuns();
+await recoverInterruptedRuns();
 startPictures();
 setInterval(drainQueues, 5_000).unref();
 startScheduler();

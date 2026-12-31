@@ -20,7 +20,7 @@ const ACTIVITY = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_ca
 const STOP_OUTCOMES = { end_turn: 'success', max_tokens: 'success', max_turn_requests: 'max_turns', cancelled: 'cancelled' };
 
 export async function runAntigravityConversation({
-  ctx, pictures = false, picturePaths = [], checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
+  ctx, pictures = false, picturePaths = [], checkOnly = false, reviewOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
   onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true, steps: activity = NO_STEPS,
 }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null,
@@ -30,7 +30,7 @@ export async function runAntigravityConversation({
   if (!cmd) return { ...out, fatal: true, error: ANTIGRAVITY_MISSING };
 
   const profile = home ?? antigravityHome();
-  const grant = checkOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const grant = checkOnly || reviewOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
   const grantKey = grant?.url.split('/').at(-1);
   const stripGrant = text => grant ? text.replaceAll(grant.url, '[memory address]').replaceAll(grantKey, '[redacted]') : text;
   const safe = (value) => redact(stripGrant(String(value ?? ''))

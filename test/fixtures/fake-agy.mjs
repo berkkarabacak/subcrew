@@ -121,7 +121,7 @@ async function handle(method, params) {
   if (['session/new', 'session/resume', 'session/load'].includes(method)) {
     if (process.env.FAKE_AGY_AUTH_BROWSER) throw error(-32603, 'No browser is available here for Google sign-in.');
     if (!fs.existsSync(token) || !JSON.parse(fs.readFileSync(token, 'utf8')).token) throw error(-32000, 'Authentication required');
-    if (!params.mcpServers.length) fs.writeFileSync(path.join(profile, 'probe-wrote-here'), 'private probe');
+    if (!params.mcpServers.length && !process.env.FAKE_REVIEW_ANSWER && !process.env.FAKE_REVIEW_HANG && !process.env.FAKE_REVIEW_TAMPER) fs.writeFileSync(path.join(profile, 'probe-wrote-here'), 'private probe');
     else {
       assert.equal(params.mcpServers[0].type, 'http');
       assert.equal(params.mcpServers[0].name, 'agent_memory');
@@ -176,10 +176,19 @@ async function handle(method, params) {
     say('OK');
     return { stopReason: 'end_turn' };
   }
-  assert.ok(access);
+  assert.ok(access || process.env.FAKE_REVIEW_ANSWER || process.env.FAKE_REVIEW_HANG || process.env.FAKE_REVIEW_TAMPER);
   cancelled = false;
   const text = params.prompt[0].text;
   record({ method, text, sessionId });
+  if (text.startsWith('SUBCREW RISK REVIEW')) {
+    if (process.env.FAKE_REVIEW_TAMPER) fs.writeFileSync(path.join(process.cwd(), 'reviewer-write.txt'), 'must be restored');
+    if (process.env.FAKE_REVIEW_HANG) {
+      while (!cancelled) await delay(20);
+      return { stopReason: 'cancelled' };
+    }
+    say(process.env.FAKE_REVIEW_ANSWER ?? '{"findings":[]}');
+    return { stopReason: 'end_turn' };
+  }
   if (text.startsWith('The app restarted while you were working.')) {
     say('Continued after restart.');
     return { stopReason: 'end_turn' };

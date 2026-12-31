@@ -111,6 +111,14 @@ After a successful session that changed files, Subcrew runs the command at low p
 
 The result card shows **Checks passed** and the time taken, or **Checks failed** with a short, redacted excerpt. On failure the agent gets the exit code and up to 3,000 characters from failing lines and the end of the output. It can try two fixes per request in the same chat. A final failure triggers the usual failed-session alert. If the command cannot start or runs out of time, the card explains why and the agent gets no follow-up.
 
+## Review risky changes
+
+In **Setup → Review risky changes**, keep one path pattern per line. The starting list covers sign-in, permissions, payments and database changes. Empty the list to turn reviews off, or use **Restore the starting list**. After a successful session and a passing check command (when one is set), a ready subscription agent reviews matching changed files and uses some of that agent's usage. Paid agents never review.
+
+The reviewer gets the request, changed paths and a bounded diff, without secret files. It may read but not change the project; any writes are restored and its answer is discarded. Findings go back once to the original agent, which must prove each one before fixing it and may skip wrong findings. No second review follows. Scheduled, Keep-going, stopped, failed, unchanged, review and repair sessions are not reviewed. Stop prevents the repair. A restart during review marks it as not run rather than repeating it.
+
+The result card reports the reviewer and findings, or why no review ran. MCP replies add `review` (`passed`, `findings` or `not_run`), `review_count` and `review_note` as applicable. The ticket stays active through the repair, and a GitHub repair goes to the same branch and pull request.
+
 ## Alerts
 
 Open **Settings → Alerts**. Nothing is sent until you enable a device or email.

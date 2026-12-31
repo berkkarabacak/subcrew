@@ -2159,6 +2159,11 @@ async function renderSetupTab(el) {
       <input id="check-command" name="check_command" maxlength="500" placeholder="npm test" value="${esc(p.check_command || '')}"/>
       ${p.restored_check_command ? `<p class="hint" id="restored-check">Checks are off. Review the saved command before copying it into the field above. <code>${esc(p.restored_check_command)}</code></p>` : ''}
 
+      <label for="review-paths">Review risky changes <span class="hint">one path pattern per line; empty turns review off</span></label>
+      <textarea id="review-paths" name="review_paths" rows="7" maxlength="4000" spellcheck="false">${esc(p.review_paths || '')}</textarea>
+      <p class="hint">After checks pass, a subscription agent reviews matching changed files for problems, using some of that agent's usage.</p>
+      <button type="button" class="small" id="restore-review-paths">Restore the starting list</button>
+
       <label>Restore points <span class="hint">taken before every run so you can undo it</span></label>
       <div class="inline-choice">
         <label><input type="radio" name="restore_mode" value="zip" ${p.restore_mode !== 'git' ? 'checked' : ''}/> Zip backup (recommended)</label>
@@ -2194,6 +2199,12 @@ async function renderSetupTab(el) {
   let savedEnabled = form.enabled.checked;
   let savedKeepGoing = form.keep_going.checked;
   let savedCheck = form.check_command.value;
+  let savedReviewPaths = form.review_paths.value;
+  $('#restore-review-paths').addEventListener('click', () => {
+    form.review_paths.value = p.default_review_paths;
+    form.review_paths.focus();
+    state.editing = true;
+  });
   // feat/idle-projects: keep going changes also outside this form (Stop, the app switching it off, a new note); the
   // live updates show it here (refreshCurrent), without undoing a change the owner has not saved yet.
   form.syncKeepGoing = (fresh) => {
@@ -2246,6 +2257,7 @@ async function renderSetupTab(el) {
     if (JSON.stringify(schedule) !== savedSchedule) Object.assign(body, schedule);
     if (form.enabled.checked !== savedEnabled) body.enabled = form.enabled.checked;
     if (form.check_command.value !== savedCheck) body.check_command = form.check_command.value;
+    if (form.review_paths.value !== savedReviewPaths) body.review_paths = form.review_paths.value;
     if (form.keep_going.checked !== savedKeepGoing) body.keep_going = form.keep_going.checked;
     if (form.budget_usd) body.budget_usd = form.budget_usd.value;
     if (form.effort) body.effort = form.effort.value;
@@ -2257,6 +2269,7 @@ async function renderSetupTab(el) {
         savedCheck = body.check_command;
         $('#restored-check', form)?.remove();
       }
+      if ('review_paths' in body) savedReviewPaths = body.review_paths;
       state.editing = false;
       await refreshProjectHeader();
       // What the app has now: turned on, keep going may already say why it waits.

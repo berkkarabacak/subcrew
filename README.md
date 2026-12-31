@@ -19,7 +19,7 @@ See who works on what, live, at the top of every page.
 
 - Use existing subscriptions or API keys.
 - Chat in your browser or schedule work.
-- Review changed files and test results.
+- Review changed files and test results, with subscription-only review for risky paths.
 - Undo sessions with restore points.
 - Switch agents automatically at usage limits.
 - [Get alerts](docs/using-it.md#alerts) and reply from your phone.

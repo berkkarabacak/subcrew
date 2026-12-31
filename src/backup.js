@@ -31,6 +31,7 @@ import { STORED_EXTENSIONS } from './restorePoints.js';
 import { DEFAULT_TASK_PROMPT } from './templates.js';
 import { LEVELS, LEVEL_LABELS, parseTaskLevels, validEffortId } from '../public/js/taskLevels.js';
 import { parseStandInOrder } from '../public/js/availability.js';
+import { reviewPaths, DEFAULT_REVIEW_PATHS } from './reviewPolicy.js';
 
 export const BACKUP_APP = 'claude-agent-runner';
 export const BACKUP_FORMAT = 1;
@@ -258,7 +259,7 @@ function projectRecord(p, folderNames) {
   // feat/idle-projects: whether "keep going" was on. A restore always turns it off (like the schedule) and says so.
   const keep_going = Boolean(p.keep_going);
   const github = p.github_repo ? { github_repo: p.github_repo, github_base: p.github_base } : {};
-  return { id, name, agent, task_prompt, check_command: p.check_command || p.restored_check_command || '', model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder, task_level, keep_going, ...github };
+  return { id, name, agent, task_prompt, check_command: p.check_command || p.restored_check_command || '', review_paths: p.review_paths ?? DEFAULT_REVIEW_PATHS, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder, task_level, keep_going, ...github };
 }
 
 export const backupFileName = () => `Claude Agent Runner backup ${now().slice(0, 10)}.zip`;
@@ -621,6 +622,7 @@ function cleanRecord(raw) {
       task_level: LEVELS.includes(raw.task_level) ? raw.task_level : null,
       // feat/idle-projects: "keep going" comes in switched off, like the schedule.
       keep_going_was_on: raw.keep_going === true || raw.keep_going === 1,
+      review_paths: (() => { try { return reviewPaths(raw.review_paths); } catch { return DEFAULT_REVIEW_PATHS; } })(),
       restored_check_command: typeof raw.check_command === 'string' && raw.check_command.length <= 500 &&
         !/[\0\r\n]/.test(raw.check_command) ? raw.check_command.trim() || null : null,
     },

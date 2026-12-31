@@ -331,6 +331,7 @@ function dividerHtml(run) {
 }
 
 function appendEntry(turn, e) {
+  if (turn.run.trigger === 'review') return;
   if (e.seq <= turn.lastSeq) return;
   turn.lastSeq = e.seq;
   noteNextLine(turn, e);
@@ -496,6 +497,7 @@ function filesHtml(changed) {
 }
 
 export function resultHtml(run, reply, folder) {
+  if (run.trigger === 'review') return reviewRunHtml(run);
   if (!reply) return '';
   const { lead, more, decision } = splitReply(relativize(reply.text, folder));
   return `<div class="result-reply"${reply.seq != null ? ` data-log="${esc(reply.seq)}"` : ''}>
@@ -509,7 +511,29 @@ export function resultHtml(run, reply, folder) {
       ${filesHtml(run.changed_files)}
     </details>
     ${testHtml(run)}
+    ${reviewHtml(run)}
   </div>`;
+}
+
+function reviewRunHtml(run) {
+  const result = run.review_result ?? {};
+  const agent = agentLabel(run.agent);
+  if (result.status === 'running' || result.status == null) return `<span>${esc(agent)} is reviewing the risky changes</span>`;
+  if (result.status === 'not_run') return `<span>Risk review not run: ${esc(result.detail ?? 'interrupted')}</span>`;
+  const findings = Array.isArray(result.findings) ? result.findings : [];
+  const summary = `${agent} reviewed the risky changes: ${findings.length ? `${findings.length} point${findings.length === 1 ? '' : 's'}` : 'no problems found'}`;
+  if (!findings.length) return `<span>${esc(summary)}</span>`;
+  return `<details><summary>${esc(summary)}</summary><ol>${findings.map(finding =>
+    `<li><code>${esc(finding.file)}:${esc(finding.line)}</code> ${esc(finding.problem)}</li>`).join('')}</ol></details>`;
+}
+
+function reviewHtml(run) {
+  // The repair has the same review as the change: name it once.
+  if (!run.review_status || run.review_repair_of != null) return '';
+  if (run.review_status === 'findings') return `<span>Reviewed by ${esc(agentLabel(run.review_agent))}: ${run.review_findings_count} point${run.review_findings_count === 1 ? '' : 's'}, sent back once</span>`;
+  if (run.review_status === 'passed') return `<span>Reviewed by ${esc(agentLabel(run.review_agent))}: no problems found</span>`;
+  if (run.review_status === 'not_run') return `<span>Review not run: ${esc(run.review_detail)}</span>`;
+  return '';
 }
 
 function testHtml({ test_outcome, earlier_tests_failed, check_status, check_detail, check_ms, check_queue_id }) {
@@ -532,9 +556,14 @@ function answeredHtml(run) {
 
 function renderTurnEnd(turn) {
   const r = turn.run;
+  if (r.trigger === 'review') {
+    turn.end.classList.add('result-card');
+    turn.end.innerHTML = resultHtml(r, null, view.project.folder);
+    return;
+  }
   const starter = r.user_message ? `<span class="end-started">Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>` : '';
   if (r.status === 'running') {
-    const checking = r.check_status === 'queued' ? 'Waiting to run checks' : ['running', 'retrying'].includes(r.check_status) ? 'Running checks' : '';
+    const checking = ['queued', 'running'].includes(r.review_status) ? 'Reviewing risky changes' : r.check_status === 'queued' ? 'Waiting to run checks' : ['running', 'retrying'].includes(r.check_status) ? 'Running checks' : '';
     turn.end.innerHTML = (checking ? `<div class="end-row running">${checking}</div>` : '') + (starter ? `<div class="end-row running">${starter}</div>` : '') + answeredHtml(r);
     return;
   }
@@ -601,7 +630,7 @@ function renderTurnEnd(turn) {
 function resultContext() {
   return {
     expected_conversation_id: view.conversationId,
-    expected_last_run_id: Math.max(...view.turns.keys()),
+    expected_last_run_id: Math.max(...[...view.turns.values()].filter(turn => turn.run.review_of == null).map(turn => turn.run.id)),
     expected_folder: view.project.folder,
   };
 }
@@ -609,7 +638,8 @@ function resultContext() {
 function refreshActions() {
   const busy = Boolean(view.continuing || view.restoring || view.project.active_run_id || activeTurn());
   for (const turn of view.turns.values()) {
-    if (turn.run.status === 'running') continue;
+    // A running turn and a reviewer's turn have no buttons.
+    if (turn.run.status === 'running' || turn.run.trigger === 'review') continue;
     const { undo, resume } = resultActions(turn.run, { ...view, guest: state.guest, busy });
     const restore = $('[data-restore]', turn.end);
     const next = $('[data-continue]', turn.end);

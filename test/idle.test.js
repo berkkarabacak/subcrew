@@ -551,3 +551,15 @@ test('keep going on the real server: turned on, it starts at once; Stop turns it
   assert.equal(afterUndo.keep_going, undefined);
   assert.equal(afterUndo.keep_going_note, 'Turned off because you undid a session.');
 });
+
+
+test('idle facts ignore a reviewer outcome and end time', () => {
+  const now = Date.now();
+  const p = project();
+  const ordinary = addRun(p, { status: 'failed', startedAt: iso(now - 3 * HOUR), endedAt: iso(now - 2 * HOUR) });
+  db.prepare(`INSERT INTO runs(project_id, trigger, started_at, ended_at, status, agent, review_of)
+    VALUES (?, 'review', ?, ?, 'success', 'codex', ?)`).run(p.id, iso(now - HOUR), iso(now - HOUR + MINUTE), ordinary);
+  const facts = idleFacts(getProject(p.id), { now });
+  assert.equal(facts.idle_since, iso(now - 2 * HOUR));
+  assert.equal(facts.idle_reason, 'last session failed');
+});

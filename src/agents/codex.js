@@ -66,6 +66,7 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
   return [
     'exec', '--json', '--skip-git-repo-check', '--cd', folder,
     // A read-only sandbox still allows shell reads. Disable the shell tool itself.
+    // Reviews do not use it: in the server's container it cannot start any command. The runner restores what a reviewer writes.
     '--sandbox', pictures ? 'read-only' : 'danger-full-access',
     ...(pictures ? ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--no-subagents',
       ...PICTURE_DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
@@ -131,7 +132,7 @@ function codexUsage(usage) {
  * Runs one ChatGPT session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runCodexConversation({ ctx, pictures = false, picturePaths = [], pictureAccount, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
+export async function runCodexConversation({ ctx, pictures = false, picturePaths = [], pictureAccount, checkOnly = false, reviewOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
   steps = NO_STEPS, usageBaseline = null, apiKey = false, onCost = null, freshPromptForTurn }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null, monthlyLimit: false };
   if (pictures && (apiKey || resumeId || pictureAccount?.type !== 'chatgpt' || pictureAccount.home !== (home ?? codexHome()))) {
@@ -179,9 +180,9 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
   out.model = model ?? info?.id ?? null;
 
   const saveTokens = !checkOnly && !pictures && limits.saveTokens !== false;
-  const grant = checkOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p),
+  const grant = checkOnly || reviewOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p),
     currentTask: saveTokens && freshPromptForTurn });
-  const instructions = pictures ? systemAppend : checkOnly ? 'Reply directly without using tools.' : `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
+  const instructions = pictures ? systemAppend : reviewOnly ? String(systemAppend).trim() : checkOnly ? 'Reply directly without using tools.' : `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
   const env = codexEnv(home, { apiKey });
   if (pictures) {
     for (const key of Object.keys(env)) if (/API_KEY|AUTH_TOKEN|OPENAI_|CODEX_CONFIG/i.test(key)) delete env[key];
