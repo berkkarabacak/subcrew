@@ -539,3 +539,22 @@ test('the real server renames, pins, soft-deletes and restores chats and refuses
     stream.close();
   }
 });
+
+
+test('a reviewer never becomes the chat last session, last activity or automatic title', () => {
+  const p = make('Review recency');
+  const ordinary = conversation(p.id);
+  const ended = '2026-01-01T00:00:00.000Z';
+  db.prepare('UPDATE runs SET ended_at = ?, summary = NULL WHERE id = ?').run(ended, ordinary);
+  const reviewer = Number(db.prepare(`INSERT INTO runs(project_id, trigger, started_at, ended_at, status, conversation_id, summary, agent, review_of)
+    VALUES (?, 'review', '2026-01-02T00:00:00.000Z', '2026-01-02T01:00:00.000Z', 'success', ?, '{"findings":[]}', 'codex', ?)`).run(p.id, ordinary, ordinary).lastInsertRowid);
+  assert.ok(reviewer > ordinary);
+  const listed = listConversations(p.id).find(chat => chat.id === ordinary);
+  assert.equal(listed.last_run, ordinary);
+  assert.equal(listed.last_status, 'success');
+  assert.equal(listed.title, 'Scheduled session');
+  const all = allConversations().find(chat => chat.id === ordinary);
+  assert.equal(all.last_active, ended);
+  assert.equal(all.last_status, 'success');
+  assert.equal(all.title, 'Scheduled session');
+});

@@ -191,7 +191,7 @@ function itemsIn(folder) {
 // ---------- Sessions and replies ----------
 
 const getRun = db.prepare('SELECT * FROM runs WHERE id = ?');
-const lastRun = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1");
+const lastRun = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' AND review_of IS NULL ORDER BY id DESC LIMIT 1");
 const runLogs = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
 const firstUserSeq = db.prepare("SELECT MIN(seq) AS seq FROM run_logs WHERE run_id = ? AND type = 'user'");
 
@@ -288,13 +288,13 @@ function newTicket({ kind, projectId, runId = null, queueId = null }) {
 
 // Suggestions use only local, indexed state. They must never depend on a clone, a model or agent readiness.
 const reuseCandidates = db.prepare(`SELECT p.id, p.name, COALESCE((
-    SELECT ended_at FROM runs WHERE project_id = p.id AND status != 'skipped' ORDER BY id DESC LIMIT 1
+    SELECT ended_at FROM runs WHERE project_id = p.id AND status != 'skipped' AND review_of IS NULL ORDER BY id DESC LIMIT 1
   ), p.created_at) AS recent FROM projects p
   WHERE github_repo = ? COLLATE NOCASE AND agent = ? AND home_agent IS NULL AND picture_provider IS NULL
     AND (? IS NULL OR github_base = ?) AND NOT EXISTS (SELECT 1 FROM chat_queue WHERE project_id = p.id)
   ORDER BY recent DESC, p.id DESC`);
 const recentSessions = db.prepare(`SELECT turns, input_tokens FROM runs
-  WHERE conversation_id = ? AND project_id = ? AND status NOT IN ('running', 'skipped') ORDER BY id DESC LIMIT 10`);
+  WHERE conversation_id = ? AND project_id = ? AND status NOT IN ('running', 'skipped') AND review_of IS NULL ORDER BY id DESC LIMIT 10`);
 const hasQueue = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? LIMIT 1');
 
 function reuseHint(repo, agent, base) {
@@ -325,7 +325,7 @@ const chatProgress = db.prepare(`SELECT r.project_id, r.agent_note, h.id AS edit
   LEFT JOIN conversation_meta c ON c.conversation_id = r.conversation_id
   LEFT JOIN memory_history h ON h.project_id = r.project_id AND h.path = '/memories/progress.md'
     AND h.changed_by = 'run #' || r.id
-  WHERE r.conversation_id = ? AND c.deleted_at IS NULL AND r.status != 'running'
+  WHERE r.conversation_id = ? AND c.deleted_at IS NULL AND r.status != 'running' AND r.review_of IS NULL
     AND (h.id IS NOT NULL OR r.agent_note IS NOT NULL)
   ORDER BY r.id DESC, h.id DESC LIMIT 1`);
 const nextProgressEdit = db.prepare(`SELECT previous_content FROM memory_history
@@ -366,10 +366,11 @@ function reviewFacts(run) {
   if (run?.review_status === 'findings') {
     let count = 0;
     try { count = JSON.parse(run.review_findings ?? '[]').length; } catch { /* invalid old data: still say findings */ }
-    return { review: 'findings', review_count: count };
+    return { review: 'findings', review_count: count, review_note: run.review_detail ?? undefined };
   }
   if (run?.review_status === 'passed') return { review: 'passed' };
-  return { review: 'not_run', review_note: run?.review_detail ?? 'No review was required for this session.' };
+  if (run?.review_status === 'not_run') return { review: 'not_run', review_note: run.review_detail ?? undefined };
+  return {};
 }
 
 function checkFacts(run) {
@@ -430,7 +431,7 @@ function checkTicket(t, helpers, detail) {
       const { run, turn, answered, more } = found;
       const { reply, earlier, toolCalls, notes } = describeTurn(turn);
       const progress = { tool_calls_so_far: toolCalls, latest_message: clip(turn.filter((l) => l.type === 'assistant').at(-1)?.content, 1500) };
-      if ((run.check_status || run.review_status || p.github_repo) && run.status === 'running' && answered) {
+      if ((run.check_status || run.review_status || p.review_paths || p.github_repo) && run.status === 'running' && answered) {
         return waiting({ status: 'working', ...progress, latest_message: reply, note: run.review_status ? 'The agent replied. Waiting for the risky-change review and any repair.' : run.check_status ? 'The agent replied. Waiting for the project checks.' : 'The agent replied. The session and GitHub save are still finishing.' });
       }
       if (run.status === 'interrupted' && !answered) return waiting({ status: 'working', ...progress, note: run.error });
@@ -1132,7 +1133,7 @@ function buildServer(helpers, viewOnly) {
       const p = resolveProject(project);
       const cid = conversation_id ?? p.conversation_id;
       if (!cid) return { project: p.name, note: 'There is no conversation yet. Start one with send_message.' };
-      const { runs, earlier } = conversationRuns(p.id, cid, { limit: last_sessions ?? 5 });
+      const { runs, earlier } = conversationRuns(p.id, cid, { limit: last_sessions ?? 5, reviews: false });
       if (!runs.length) throw new Error(`The project "${p.name}" has no conversation ${cid}.`);
       return drop({
         project: p.name,

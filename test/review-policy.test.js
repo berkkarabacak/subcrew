@@ -1,5 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -118,4 +119,19 @@ test('review prompts use the original restore point and omit secret file content
     if (oldData == null) delete process.env.RUNNER_DATA_DIR;
     else process.env.RUNNER_DATA_DIR = oldData;
   }
+});
+
+
+test('git restore diffs include newly created untracked files', async t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'review-git-restore-'));
+  t.after(() => removeFolder(folder));
+  execFileSync('git', ['init', '--quiet', folder]);
+  const { createRestorePoint, diffRestorePoint } = await import('../src/restorePoints.js');
+  fs.writeFileSync(path.join(folder, 'tracked.txt'), 'before\n');
+  const ref = await createRestorePoint({ id: 1, folder, github_repo: null, restore_mode: 'git' }, 1, 10);
+  fs.writeFileSync(path.join(folder, 'auth.js'), 'new risky file\n');
+  fs.writeFileSync(path.join(folder, 'tracked.txt'), 'after\n');
+  const changed = await diffRestorePoint(folder, ref);
+  assert.deepEqual(changed.added, ['auth.js']);
+  assert.deepEqual(changed.changed, ['tracked.txt']);
 });

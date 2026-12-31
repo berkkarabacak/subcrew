@@ -64,16 +64,18 @@ export function matchingReviewPaths(patterns, changed) {
 }
 
 export function reviewEligibility({ trigger, status, stopped = false, changedCount = 0, reviewOf = null, reviewRepairOf = null, reviewPaths: paths = '', matches = [] }) {
-  if (reviewOf != null) return { planned: false, reason: 'A review session is not reviewed.' };
-  if (reviewRepairOf != null) return { planned: false, reason: 'A repair session is not reviewed again.' };
-  if (trigger === 'schedule') return { planned: false, reason: 'Scheduled sessions are not reviewed.' };
-  if (trigger === 'continue') return { planned: false, reason: 'Keep-going sessions are not reviewed.' };
-  if (stopped) return { planned: false, reason: 'The session was stopped.' };
-  if (status !== 'success') return { planned: false, reason: 'Only a successful session can be reviewed.' };
-  if (!changedCount) return { planned: false, reason: 'The session changed no files.' };
-  if (!String(paths).trim()) return { planned: false, reason: 'Review risky changes is off.' };
-  if (!matches.length) return { planned: false, reason: 'No changed files match the review paths.' };
-  return { planned: true, matches };
+  const excluded = reviewOf != null || reviewRepairOf != null || trigger === 'schedule' || trigger === 'continue';
+  const due = !excluded && changedCount > 0 && Boolean(String(paths).trim()) && matches.length > 0;
+  if (reviewOf != null) return { planned: false, due: false, reason: 'A review session is not reviewed.' };
+  if (reviewRepairOf != null) return { planned: false, due: false, reason: 'A repair session is not reviewed again.' };
+  if (trigger === 'schedule') return { planned: false, due: false, reason: 'Scheduled sessions are not reviewed.' };
+  if (trigger === 'continue') return { planned: false, due: false, reason: 'Keep-going sessions are not reviewed.' };
+  if (stopped) return { planned: false, due, reason: 'The session was stopped.' };
+  if (status !== 'success') return { planned: false, due, reason: 'Only a successful session can be reviewed.' };
+  if (!changedCount) return { planned: false, due: false, reason: 'The session changed no files.' };
+  if (!String(paths).trim()) return { planned: false, due: false, reason: 'Review risky changes is off.' };
+  if (!matches.length) return { planned: false, due: false, reason: 'No changed files match the review paths.' };
+  return { planned: true, due: true, matches };
 }
 
 export function chooseReviewAgent(currentAgent, ready, order = SUBSCRIPTION_REVIEW_AGENTS) {

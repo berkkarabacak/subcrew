@@ -12,8 +12,8 @@ const MINUTE = 60_000;
 const label = (agent) => AGENTS[agent]?.label ?? agent;
 
 const lastEnded = db.prepare(`SELECT MAX(ended_at) AS at FROM runs
-  WHERE project_id = ? AND status NOT IN ('running', 'skipped') AND ended_at IS NOT NULL`);
-const lastSession = db.prepare("SELECT status FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1");
+  WHERE project_id = ? AND status NOT IN ('running', 'skipped') AND ended_at IS NOT NULL AND review_of IS NULL`);
+const lastSession = db.prepare("SELECT status FROM runs WHERE project_id = ? AND status != 'skipped' AND review_of IS NULL ORDER BY id DESC LIMIT 1");
 
 const sameText = (a, b) => String(a ?? '').replace(/\r\n/g, '\n').trim() === String(b ?? '').replace(/\r\n/g, '\n').trim();
 
@@ -86,7 +86,7 @@ export function idleFacts(project, { now = Date.now(), queue = null } = {}) {
   };
 }
 
-const recentlyRun = db.prepare("SELECT DISTINCT project_id AS id FROM runs WHERE started_at >= ? AND status != 'skipped'");
+const recentlyRun = db.prepare("SELECT DISTINCT project_id AS id FROM runs WHERE started_at >= ? AND status != 'skipped' AND review_of IS NULL");
 
 /**
  * The projects that may want a next job: a session in the last 14 days (or keep going on), not working now, longest

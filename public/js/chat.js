@@ -331,6 +331,7 @@ function dividerHtml(run) {
 }
 
 function appendEntry(turn, e) {
+  if (turn.run.trigger === 'review') return;
   if (e.seq <= turn.lastSeq) return;
   turn.lastSeq = e.seq;
   noteNextLine(turn, e);
@@ -496,6 +497,7 @@ function filesHtml(changed) {
 }
 
 export function resultHtml(run, reply, folder) {
+  if (run.trigger === 'review') return reviewRunHtml(run);
   if (!reply) return '';
   const { lead, more, decision } = splitReply(relativize(reply.text, folder));
   return `<div class="result-reply"${reply.seq != null ? ` data-log="${esc(reply.seq)}"` : ''}>
@@ -511,6 +513,18 @@ export function resultHtml(run, reply, folder) {
     ${testHtml(run)}
     ${reviewHtml(run)}
   </div>`;
+}
+
+function reviewRunHtml(run) {
+  const result = run.review_result ?? {};
+  const agent = agentLabel(run.agent);
+  if (result.status === 'running' || result.status == null) return `<span>${esc(agent)} is reviewing the risky changes</span>`;
+  if (result.status === 'not_run') return `<span>Risk review not run: ${esc(result.detail ?? 'interrupted')}</span>`;
+  const findings = Array.isArray(result.findings) ? result.findings : [];
+  const summary = `${agent} reviewed the risky changes: ${findings.length ? `${findings.length} point${findings.length === 1 ? '' : 's'}` : 'no problems found'}`;
+  if (!findings.length) return `<span>${esc(summary)}</span>`;
+  return `<details><summary>${esc(summary)}</summary><ol>${findings.map(finding =>
+    `<li><code>${esc(finding.file)}:${esc(finding.line)}</code> ${esc(finding.problem)}</li>`).join('')}</ol></details>`;
 }
 
 function reviewHtml(run) {
@@ -545,6 +559,11 @@ function renderTurnEnd(turn) {
   if (r.status === 'running') {
     const checking = ['queued', 'running'].includes(r.review_status) ? 'Reviewing risky changes' : r.check_status === 'queued' ? 'Waiting to run checks' : ['running', 'retrying'].includes(r.check_status) ? 'Running checks' : '';
     turn.end.innerHTML = (checking ? `<div class="end-row running">${checking}</div>` : '') + (starter ? `<div class="end-row running">${starter}</div>` : '') + answeredHtml(r);
+    return;
+  }
+  if (r.trigger === 'review') {
+    turn.end.classList.add('result-card');
+    turn.end.innerHTML = resultHtml(r, null, view.project.folder);
     return;
   }
   const agent = r.agent ?? view.project.agent;
@@ -610,7 +629,7 @@ function renderTurnEnd(turn) {
 function resultContext() {
   return {
     expected_conversation_id: view.conversationId,
-    expected_last_run_id: Math.max(...view.turns.keys()),
+    expected_last_run_id: Math.max(...[...view.turns.values()].filter(turn => turn.run.review_of == null).map(turn => turn.run.id)),
     expected_folder: view.project.folder,
   };
 }

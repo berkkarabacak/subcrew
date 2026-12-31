@@ -55,7 +55,7 @@ function newProject(name, extra = {}) {
   const folder = path.join(tmp, name);
   fs.mkdirSync(folder, { recursive: true });
   const project = createProject({
-    name, folder, agent: 'codex', task_prompt: extra.task ?? 'Keep going.', schedule: { type: 'interval', minutes: 30 }, model: extra.model, effort: extra.effort, review_paths: '',
+    name, folder, agent: 'codex', task_prompt: extra.task ?? 'Keep going.', schedule: { type: 'interval', minutes: 30 }, model: extra.model, effort: extra.effort,
   });
   if (extra.turn_limit) updateProject(project.id, { turn_limit: extra.turn_limit });
   ensureStandardEntries(project.id);

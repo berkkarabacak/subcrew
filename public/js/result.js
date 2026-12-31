@@ -29,7 +29,7 @@ export function splitReply(text) {
 }
 
 export function resultActions(run, { writable, guest, project, conversationId, busy }) {
-  const allowed = writable && !guest && !busy && run.status !== 'running' &&
+  const allowed = writable && !guest && !busy && run.status !== 'running' && run.review_of == null &&
     project.conversation_id === conversationId && run.conversation_id === conversationId;
   return {
     undo: allowed && Boolean(run.restore_available) && (run.changed_count > 0 || run.status !== 'success'),

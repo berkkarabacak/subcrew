@@ -35,8 +35,8 @@ function titleFromSummary(summary) {
  */
 const titleColumns = (id) => `
   (SELECT title FROM conversation_meta WHERE conversation_id = ${id}) AS named,
-  (SELECT substr(user_message, 1, 1000) FROM runs WHERE conversation_id = ${id} AND user_message IS NOT NULL ORDER BY id LIMIT 1) AS asked,
-  (SELECT substr(summary, 1, 1000) FROM runs WHERE conversation_id = ${id} AND summary IS NOT NULL AND TRIM(summary) != '' ORDER BY id LIMIT 1) AS summed`;
+  (SELECT substr(user_message, 1, 1000) FROM runs WHERE conversation_id = ${id} AND user_message IS NOT NULL AND review_of IS NULL ORDER BY id LIMIT 1) AS asked,
+  (SELECT substr(summary, 1, 1000) FROM runs WHERE conversation_id = ${id} AND summary IS NOT NULL AND TRIM(summary) != '' AND review_of IS NULL ORDER BY id LIMIT 1) AS summed`;
 
 function titleOf({ named, asked, summed }) {
   if (named) return named;
@@ -57,7 +57,8 @@ export function listConversations(projectId, activeConversationId = null) {
   const rows = db
     .prepare(
       `SELECT r.conversation_id AS id, COUNT(*) AS runs, MIN(r.started_at) AS started_at,
-              MAX(COALESCE(r.ended_at, r.started_at)) AS last_active, MAX(r.id) AS last_run,
+              MAX(CASE WHEN r.review_of IS NULL THEN COALESCE(r.ended_at, r.started_at) END) AS last_active,
+              MAX(CASE WHEN r.review_of IS NULL THEN r.id END) AS last_run,
               SUM(CASE WHEN r.user_message IS NOT NULL THEN 1 ELSE 0 END) AS messages, m.position AS position,
               m.pinned_at AS pinned_at
        FROM runs r LEFT JOIN conversation_meta m ON m.conversation_id = r.conversation_id AND m.project_id = r.project_id
@@ -91,7 +92,7 @@ export function allConversations(activeOf = () => null) {
     .prepare(
       `SELECT c.id, r.project_id, p.name AS project, COALESCE(r.agent, p.agent) AS agent,
               COALESCE(r.ended_at, r.started_at) AS last_active, r.status AS last_status, m.pinned_at, ${titleColumns('c.id')}
-       FROM (SELECT conversation_id AS id, MAX(id) AS last_run FROM runs WHERE conversation_id IS NOT NULL GROUP BY conversation_id) c
+       FROM (SELECT conversation_id AS id, MAX(CASE WHEN review_of IS NULL THEN id END) AS last_run FROM runs WHERE conversation_id IS NOT NULL GROUP BY conversation_id) c
        JOIN runs r ON r.id = c.last_run
        JOIN projects p ON p.id = r.project_id
        LEFT JOIN conversation_meta m ON m.conversation_id = c.id
@@ -230,16 +231,17 @@ export function setConversationOrder(projectId, ids) {
 }
 
 /** The runs of a conversation, oldest first; at most `limit`, ending before run `before` (for "load earlier"). */
-export function conversationRuns(projectId, conversationId, { before = null, limit = 30 } = {}) {
+export function conversationRuns(projectId, conversationId, { before = null, limit = 30, reviews = true } = {}) {
   const params = [Number(projectId), Number(conversationId)];
   let sql = 'SELECT * FROM runs WHERE project_id = ? AND conversation_id = ?';
+  if (!reviews) sql += ' AND review_of IS NULL';
   if (before) {
     sql += ' AND id < ?';
     params.push(Number(before));
   }
   const runs = db.prepare(`${sql} ORDER BY id DESC LIMIT ?`).all(...params, limit).reverse();
   const earlier = runs.length
-    ? db.prepare('SELECT COUNT(*) AS n FROM runs WHERE project_id = ? AND conversation_id = ? AND id < ?').get(Number(projectId), Number(conversationId), runs[0].id).n
+    ? db.prepare(`SELECT COUNT(*) AS n FROM runs WHERE project_id = ? AND conversation_id = ? AND id < ?${reviews ? '' : ' AND review_of IS NULL'}`).get(Number(projectId), Number(conversationId), runs[0].id).n
     : 0;
   return { runs, earlier };
 }

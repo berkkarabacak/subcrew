@@ -61,12 +61,12 @@ const UNUSED_FEATURES = ['multi_agent', 'goals', 'sleep_tool', 'model_catalog_lo
   'skill_mcp_dependency_install', 'remote_plugin', 'plugin_sharing'];
 
 /** The command line for one prompt: a new thread, or the next prompt of thread `resumeId`. The prompt comes on stdin. */
-export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null, pictures = false, saveTokens = true }) {
+export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null, pictures = false, reviewOnly = false, saveTokens = true }) {
   const c = (key, value) => ['-c', `${key}=${value}`];
   return [
     'exec', '--json', '--skip-git-repo-check', '--cd', folder,
-    // A read-only sandbox still allows shell reads. Disable the shell tool itself.
-    '--sandbox', pictures ? 'read-only' : 'danger-full-access',
+    // Reviews keep shell reads in a read-only sandbox; picture jobs disable the shell tool itself.
+    '--sandbox', pictures || reviewOnly ? 'read-only' : 'danger-full-access',
     ...(pictures ? ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--no-subagents',
       ...PICTURE_DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
       ...c('mcp_servers', '{}'),
@@ -131,7 +131,7 @@ function codexUsage(usage) {
  * Runs one ChatGPT session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runCodexConversation({ ctx, pictures = false, picturePaths = [], pictureAccount, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
+export async function runCodexConversation({ ctx, pictures = false, picturePaths = [], pictureAccount, checkOnly = false, reviewOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
   steps = NO_STEPS, usageBaseline = null, apiKey = false, onCost = null, freshPromptForTurn }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null, monthlyLimit: false };
   if (pictures && (apiKey || resumeId || pictureAccount?.type !== 'chatgpt' || pictureAccount.home !== (home ?? codexHome()))) {
@@ -179,9 +179,9 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
   out.model = model ?? info?.id ?? null;
 
   const saveTokens = !checkOnly && !pictures && limits.saveTokens !== false;
-  const grant = checkOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p),
+  const grant = checkOnly || reviewOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p),
     currentTask: saveTokens && freshPromptForTurn });
-  const instructions = pictures ? systemAppend : checkOnly ? 'Reply directly without using tools.' : `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
+  const instructions = pictures ? systemAppend : reviewOnly ? String(systemAppend).trim() : checkOnly ? 'Reply directly without using tools.' : `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
   const env = codexEnv(home, { apiKey });
   if (pictures) {
     for (const key of Object.keys(env)) if (/API_KEY|AUTH_TOKEN|OPENAI_|CODEX_CONFIG/i.test(key)) delete env[key];
@@ -334,7 +334,7 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
       seen = new Map();
       turnNo++;
       lastEventAt = Date.now();
-      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, pictures, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId, saveTokens })], {
+      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, pictures, reviewOnly, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId, saveTokens })], {
         cwd: folder,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],

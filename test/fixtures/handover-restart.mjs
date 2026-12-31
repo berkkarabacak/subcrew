@@ -38,7 +38,7 @@ let report;
 if (phase === 'before') {
   const folder = path.join(dir, 'site');
   fs.mkdirSync(folder, { recursive: true });
-  const p = createProject({ name: NAME, folder, agent: 'kimi', review_paths: '' });
+  const p = createProject({ name: NAME, folder, agent: 'kimi' });
   ensureStandardEntries(p.id);
   runner.sendMessage(p.id, 'Build the page. [fake:echo] built');
   const note = runner.sendMessage(p.id, 'Post the release note. [fake:wait=30000] [fake:echo] posted');

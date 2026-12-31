@@ -219,6 +219,7 @@ function runRow(r) {
   if (!r) return null;
   const changed = parseJson(r.changed_files, null);
   const restoreRef = parseJson(r.restore_ref, null);
+  const reviewParent = r.review_of == null ? null : db.prepare('SELECT review_status, review_detail, review_findings FROM runs WHERE id = ?').get(r.review_of);
   const branchIsCurrent = !r.github_branch || db.prepare('SELECT github_branch FROM conversation_meta WHERE conversation_id = ?')
     .get(r.conversation_id)?.github_branch === r.github_branch;
   return {
@@ -228,6 +229,9 @@ function runRow(r) {
     changed_files: changed,
     changed_count: changed ? changed.added.length + changed.changed.length + changed.removed.length : null,
     review_findings_count: r.review_status === 'findings' ? (parseJson(r.review_findings, [])?.length ?? 0) : 0,
+    review_result: reviewParent ? {
+      status: reviewParent.review_status, detail: reviewParent.review_detail, findings: parseJson(reviewParent.review_findings, []),
+    } : null,
     memory_written: parseJson(r.memory_written, []),
     restore_ref: restoreRef ? { type: restoreRef.type, commit: restoreRef.commit, warning: restoreRef.warning, files: restoreRef.files } : null,
     restore_available: branchIsCurrent && restorePointAvailable(restoreRef),
@@ -267,7 +271,7 @@ function currentPullRequest(project) {
 function projectSummary({ pending_handover, ...p }, { home = false } = {}) {
   const { label, long, billing } = projectAgent(p.agent);
   const runBlockedReason = projectRunBlock(p.agent);
-  const last = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1").get(p.id);
+  const last = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' AND review_of IS NULL ORDER BY id DESC LIMIT 1").get(p.id);
   let folderExists = false;
   let hasIndex = false;
   try {
@@ -297,7 +301,7 @@ function projectSummary({ pending_handover, ...p }, { home = false } = {}) {
     sidebar_conversation_id: p.conversation_id ?? (last ? db.prepare(`
       SELECT r.conversation_id FROM runs r
       LEFT JOIN conversation_meta m ON m.project_id = r.project_id AND m.conversation_id = r.conversation_id
-      WHERE r.project_id = ? AND r.conversation_id IS NOT NULL AND m.deleted_at IS NULL
+      WHERE r.project_id = ? AND r.conversation_id IS NOT NULL AND m.deleted_at IS NULL AND r.review_of IS NULL
       ORDER BY r.id DESC LIMIT 1
     `).get(p.id)?.conversation_id ?? null : null),
     pull_request: currentPullRequest(p),
@@ -1050,7 +1054,7 @@ function checkResult(project, body, conversationId = project.conversation_id) {
   if (expected !== conversationId || project.conversation_id !== expected || projectFolderBusy(project.id) ||
       (body.expected_folder != null && body.expected_folder !== project.folder) ||
       (body.expected_last_run_id != null && body.expected_last_run_id !== db.prepare(
-        'SELECT MAX(id) AS id FROM runs WHERE project_id = ? AND conversation_id = ?').get(project.id, expected).id)) {
+        'SELECT MAX(id) AS id FROM runs WHERE project_id = ? AND conversation_id = ? AND review_of IS NULL').get(project.id, expected).id)) {
     throw httpError(409, 'The project has changed or is busy. Check the latest session first.');
   }
 }

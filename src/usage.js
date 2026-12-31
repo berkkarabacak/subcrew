@@ -135,7 +135,7 @@ function latestSessions(range) {
   const rows = db.prepare(`
     SELECT r.id, r.started_at, r.status, r.conversation_id, COALESCE(r.agent, p.agent) AS agent, r.model, r.account_label, r.cost_usd,
            r.turns, r.input_tokens, r.cached_tokens, r.output_tokens,
-           r.started_by_kind, r.started_by, r.started_by_id, ${elapsed} AS duration_ms,
+           r.started_by_kind, r.started_by, r.started_by_id, ${elapsed} AS duration_ms, r.review_of,
            p.id AS project_id, p.name AS project,
            COALESCE(m.title, (
              SELECT SUBSTR(first.user_message, 1, 200) FROM runs first
@@ -147,7 +147,7 @@ function latestSessions(range) {
     WHERE ${inPeriod}
     ORDER BY r.id DESC LIMIT 50
   `).all(range.end, range.start, range.end);
-  return rows.map((row) => ({
+  return rows.filter(row => row.review_of == null).map((row) => ({
     id: row.id,
     started_at: row.started_at,
     project_id: row.project_id,

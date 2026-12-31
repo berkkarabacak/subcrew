@@ -932,3 +932,13 @@ test('Continue the plan sends the chat\'s standard continue message, and the toa
   assert.equal(await continuePlan(4, reply({ queued: true, item: { id: 3 } })), 'Sent: it waits in the queue.');
   assert.equal(await continuePlan(4, reply({ status: 'waiting', note: 'Waiting for Kimi to be back (until today 17:30).' })), 'Waiting for Kimi to be back (until today 17:30).');
 });
+
+
+test('keep going ignores a reviewer stopped after ordinary work', () => {
+  const now = Date.now();
+  const p = keeping();
+  const ordinary = addRun(p, { startedAt: iso(now - 4 * HOUR), endedAt: iso(now - 3 * HOUR) });
+  db.prepare(`INSERT INTO runs(project_id, trigger, started_at, ended_at, status, agent, review_of)
+    VALUES (?, 'review', ?, ?, 'stopped', 'codex', ?)`).run(p.id, iso(now - 2 * HOUR), iso(now - 2 * HOUR + MINUTE), ordinary);
+  assert.equal(keepGoingBlock(getProject(p.id), now), null);
+});

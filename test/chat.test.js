@@ -43,7 +43,7 @@ after(() => {
 
 const folder = path.join(tmp, 'chat-site');
 fs.mkdirSync(folder, { recursive: true });
-const project = createProject({ name: 'Chat site', folder, agent: 'kimi', task_prompt: 'Keep going.', schedule: { type: 'interval', minutes: 30 }, review_paths: '' });
+const project = createProject({ name: 'Chat site', folder, agent: 'kimi', task_prompt: 'Keep going.', schedule: { type: 'interval', minutes: 30 } });
 ensureStandardEntries(project.id);
 
 const prompts = () => fs.readFileSync(path.join(tmp, 'prompts.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));

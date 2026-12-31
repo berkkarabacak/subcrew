@@ -201,6 +201,37 @@ export async function createRestorePoint(project, runId, sizeLimitMb) {
   }
 }
 
+export async function diffRestorePoint(folder, ref) {
+  const changed = { added: [], changed: [], removed: [] };
+  if (ref?.type === 'git' && /^[a-f0-9]+$/i.test(ref.commit ?? '')) {
+    const { stdout } = await execFileAsync('git', ['-C', folder, 'diff', '--name-status', '--no-renames', ref.commit, '--'], { windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
+    for (const line of stdout.split('\n').filter(Boolean)) {
+      const [code, file] = line.split(/\t(.+)/);
+      if (code === 'A') changed.added.push(file);
+      else if (code === 'D') changed.removed.push(file);
+      else if (code === 'M') changed.changed.push(file);
+    }
+    const { stdout: untracked } = await execFileAsync('git', ['-C', folder, 'ls-files', '--others', '--exclude-standard', '-z'], { windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
+    changed.added.push(...untracked.split('\0').filter(Boolean));
+    for (const kind of Object.keys(changed)) changed[kind] = [...new Set(changed[kind])].sort();
+    return changed;
+  }
+  const zipPath = zipPathFor(ref);
+  if (!zipPath || !fs.existsSync(zipPath)) return changed;
+  const before = new Map();
+  let zip;
+  try {
+    zip = await yauzl.openPromise(zipPath, { autoClose: false });
+    for await (const entry of zip.eachEntry()) {
+      if (entry.fileName.endsWith('/')) continue;
+      before.set(entry.fileName, `${entry.uncompressedSize}:${Math.round(entry.getLastModDate().getTime())}`);
+    }
+  } finally {
+    zip?.close();
+  }
+  return diffFingerprints(before, fingerprintFolder(folder));
+}
+
 export async function readRestoreFile(folder, ref, rel, maxBytes = 1024 * 1024) {
   if (ref?.type === 'git' && /^[a-f0-9]+$/i.test(ref.commit ?? '')) {
     try {

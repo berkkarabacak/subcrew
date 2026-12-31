@@ -60,7 +60,7 @@ const unseen = (words) => lines(path.join(tmp, 'unseen.jsonl')).map((r) => r.tex
 function newProject(name, task = 'Keep going.') {
   const folder = path.join(tmp, 'projects', name);
   fs.mkdirSync(folder, { recursive: true });
-  const project = createProject({ name, folder, agent: 'kimi', task_prompt: task, schedule: { type: 'interval', minutes: 30 }, review_paths: '' });
+  const project = createProject({ name, folder, agent: 'kimi', task_prompt: task, schedule: { type: 'interval', minutes: 30 } });
   ensureStandardEntries(project.id);
   return getProject(project.id);
 }

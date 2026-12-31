@@ -310,7 +310,6 @@ test('send_message returns a queued ticket immediately during a deploy pause', a
 });
 
 test('messages sent while the agent works wait in its queue, and each one gets its own reply', async () => {
-  await tool('set_limits', { project: projectId, review_paths: '' });
   const first = await tool('send_message', { project: projectId, message: '[fake:wait=3000] [fake:echo] first', wait_seconds: 0 });
   assert.equal(first.status, 'working');
   assert.match(first.ticket, /^t_[0-9a-f]+$/);

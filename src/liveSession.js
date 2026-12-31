@@ -10,13 +10,13 @@ const tools = db.prepare('SELECT id, kind, is_test FROM run_steps WHERE run_id =
 
 export function liveSession(project) {
   const id = project.active_run_id;
-  const run = db.prepare(`SELECT agent, started_at, cost_usd, started_by_kind, started_by, started_by_id
+  const run = db.prepare(`SELECT agent, started_at, cost_usd, started_by_kind, started_by, started_by_id, review_of
     FROM runs WHERE id = ? AND project_id = ? AND status = 'running'`).get(id, project.id);
   if (!run) return null;
   const plan = planCounts(project.id);
   // A plan with every step done says nothing about the work going on now: the pill then shows "Working".
   const { done, total } = plan.done < plan.total ? plan : { done: 0, total: 0 };
-  const message = assistant.get(id);
+  const message = run.review_of == null ? assistant.get(id) : null;
   if (message) message.content = redact(message.content).trim().slice(0, 180);
   return {
     id, agent: run.agent ?? project.agent, started: Date.parse(run.started_at), cost: run.cost_usd,

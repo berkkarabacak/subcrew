@@ -279,6 +279,11 @@ async function work(params, prompted) {
   }
   let text = prompted;
   const sid = params.sessionId;
+  if (text.startsWith('The app restarted while you were working.') && process.env.FAKE_REPAIR_RESTART_WRITE && fs.existsSync(path.join(session.cwd, 'repair-started.txt'))) {
+    fs.writeFileSync(path.join(session.cwd, 'repair-after-restart.txt'), 'resumed repair change\n');
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Resumed the repair.' } });
+    return { stopReason: 'end_turn' };
+  }
   if (text.startsWith('The app restarted while you were working.')) {
     text = process.env.FAKE_RESTART_WAIT ? '[fake:hang-hard]' : '[fake:echo] Continued after restart.';
   }
@@ -290,6 +295,22 @@ async function work(params, prompted) {
     }
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: process.env.FAKE_REVIEW_ANSWER ?? '{"findings":[]}' } });
     return { stopReason: 'end_turn' };
+  }
+  if (text.includes('Automatic checks failed.') && process.env.FAKE_CHECK_FIX_OTHER_FILE) {
+    fs.writeFileSync(path.join(session.cwd, 'followup-only.txt'), 'only the check follow-up changed this\n');
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Fixed the check by changing only followup-only.txt.' } });
+    return { stopReason: 'end_turn' };
+  }
+  if (text.includes('Automatic risky-change review found')) {
+    if (process.env.FAKE_REPAIR_NO_CHANGE) {
+      update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Every finding was wrong, so no files need changing.' } });
+      return { stopReason: 'end_turn' };
+    }
+    if (process.env.FAKE_REPAIR_HANG) {
+      fs.writeFileSync(path.join(session.cwd, 'repair-started.txt'), 'repair began\n');
+      while (!cancelled.has(sid)) await sleep(100);
+      return { stopReason: 'cancelled' };
+    }
   }
   // stand-in markers (feat/agent-stand-in): [fake:quota-days=N] or [fake:kimi-quota-days=N] (only Kimi): the quota of
   // every account is used up until N days from now (N may be a fraction).

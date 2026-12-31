@@ -346,3 +346,28 @@ test('only changed, finished sessions get a card, with escaped text and a separa
   assert.equal(render({ ...run, changed_count: 0 }), '');
   assert.equal(render({ ...run, status: 'running' }), '');
 });
+
+
+test('a reviewer run is one plain escaped finding list, never raw JSON or its prompt', () => {
+  const run = {
+    trigger: 'review', agent: 'kimi',
+    review_result: { status: 'findings', findings: [
+      { file: 'src/<img>.js', line: 2, problem: 'Bad <script> handling' },
+      { file: 'src/auth.js', line: 4, problem: 'Second point' },
+    ] },
+  };
+  const html = resultHtml(run, null);
+  assert.match(html, /Kimi reviewed the risky changes: 2 points/);
+  assert.match(html, /<details/);
+  assert.match(html, /src\/&lt;img&gt;\.js:2/);
+  assert.match(html, /Bad &lt;script&gt; handling/);
+  assert.doesNotMatch(html, /<img>|<script>|"findings"|SUBCREW RISK REVIEW/);
+  assert.match(resultHtml({ trigger: 'review', agent: 'kimi', review_result: { status: 'passed', findings: [] } }, null), /no problems found/);
+});
+
+test('a reviewer run never offers Undo or Continue as the project last session', () => {
+  const actions = resultActions({ review_of: 1, status: 'failed', restore_available: true, changed_count: 0, conversation_id: 7 }, {
+    writable: true, guest: false, project: { conversation_id: 7, queued: [] }, conversationId: 7, busy: false,
+  });
+  assert.deepEqual(actions, { undo: false, resume: false });
+});
