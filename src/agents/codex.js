@@ -55,6 +55,11 @@ const PICTURE_DISABLED_FEATURES = [
   'mcp_connection_sharing', 'memories', 'external_agent_memory_import', 'remote_plugin', 'plugin_sharing',
 ];
 
+// Tools for work the app does itself (its own agents, goals, waiting). Their descriptions would go along with every step.
+// Codex refuses --no-subagents when it continues a thread.
+const UNUSED_FEATURES = ['multi_agent', 'goals', 'sleep_tool', 'model_catalog_lookup', 'tool_suggest',
+  'skill_mcp_dependency_install', 'remote_plugin', 'plugin_sharing'];
+
 /** The command line for one prompt: a new thread, or the next prompt of thread `resumeId`. The prompt comes on stdin. */
 export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null, pictures = false, saveTokens = true }) {
   const c = (key, value) => ['-c', `${key}=${value}`];
@@ -70,7 +75,8 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
     ...codexBaseArgs(),
     ...c('approval_policy', '"never"'),
     // Both exec and exec resume accept these before the resume subcommand in Codex 0.180.
-    ...(saveTokens && !pictures ? [...c('tool_output_token_limit', 6000), ...c('model_auto_compact_token_limit', 110_000)] : []),
+    ...(saveTokens && !pictures ? [...(resumeId ? [] : ['--no-subagents']), ...UNUSED_FEATURES.flatMap(feature => ['--disable', feature]),
+      ...c('tool_output_token_limit', 6000), ...c('model_auto_compact_token_limit', 110_000)] : []),
     ...c('developer_instructions', toml(instructions)),
     ...(memoryUrl && !pictures ? [
       ...c(`mcp_servers.${MEMORY_SERVER}.url`, toml(memoryUrl)),

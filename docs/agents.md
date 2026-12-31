@@ -69,7 +69,9 @@ Subcrew tries to save a restore point before each session. It keeps the last fiv
 
 Each session defaults to **50 steps and 60 minutes**. Claude, OpenRouter and OpenAI API also default to **$5 per session**. Set limits in Settings or per project. Zero removes that limit.
 
-**Save tokens** is on by default under **Settings → Runs and limits**. ChatGPT and OpenAI API keep about 6,000 tokens per tool result and start summarizing history at about 110,000 tokens. Kimi summarizes at 60% of the model's context or earlier if it needs room to reply. OpenRouter can drop older tool results sooner while keeping the latest three. Claude and Antigravity keep their usual context settings.
+**Save tokens** is on by default under **Settings → Runs and limits**. ChatGPT and OpenAI API keep about 6,000 tokens per tool result and start summarizing history at about 110,000 tokens. They also leave out tools Subcrew does not use, such as Codex's own subagents. Kimi summarizes at 60% of the model's context or earlier if it needs room to reply. OpenRouter can drop older tool results sooner while keeping the latest three. Claude and Antigravity keep their usual context settings.
+
+All agents are told to work in few, large steps, because every step sends the whole conversation again. In a test with three past tasks from this project, that took about 85% less input than before for the same work. Larger jobs may save less. Ask for the complete test suite when you want the agent to run it.
 
 Summaries can omit details. ChatGPT, OpenAI API and Kimi can retrieve the current task and project memory again while working. To compare similar work before and after a change, check [Usage](using-it.md#the-start-page).
 
