@@ -31,7 +31,7 @@ let AUTH = fakeLoginReady(HOME) ? '1' : (EXTRA ? process.env.FAKE_CODEX_EXTRA_AU
   (HOME && fs.existsSync(path.join(HOME, 'auth.json')) ? 'apikey' : '1');
 
 // ---- Command line: -c key=value settings may come before or after the command.
-const VALUE_FLAGS = new Set(['--cd', '-C', '--sandbox', '-s', '--model', '-m', '--effort']);
+const VALUE_FLAGS = new Set(['--disable', '--cd', '-C', '--sandbox', '-s', '--model', '-m', '--effort']);
 const config = {};
 const flags = {};
 const positionals = [];
@@ -220,6 +220,10 @@ async function readStdin() {
 async function exec() {
   const rest = positionals.slice(1);
   const resumeId = rest[0] === 'resume' ? rest[1] : null;
+  if (resumeId && flags['--no-subagents']) {
+    process.stderr.write('Error: --subagents and --no-subagents require a fresh local exec prompt\n');
+    process.exit(1);
+  }
   const prompt = await readStdin();
   const cwd = flags['--cd'] ?? flags['-C'] ?? process.cwd();
   record({ command: 'exec', resume: resumeId, model: flags['--model'] ?? flags['-m'] ?? null, effort: flags['--effort'] ?? null, sandbox: flags['--sandbox'] ?? null, json: Boolean(flags['--json']), cwd, prompt });

@@ -27,7 +27,7 @@ const { createProject, getProject, setProjectFields, updateProject } = await imp
 const { ensureStandardEntries, getEntry, memoryStore } = await import('../src/memory.js');
 const { startRun, stopRun, activeRunId, sendMessage, freshSessionReason } = await import('../src/runner.js');
 const { codexStatus, peekCodexStatus, invalidateCodexStatus, codexHome, codexSetupScript } = await import('../src/agents/codexInfo.js');
-const { CODEX_RULES } = await import('../src/agents/codex.js');
+const { CODEX_RULES, codexExecArgs } = await import('../src/agents/codex.js');
 const { setSetting } = await import('../src/settings.js');
 const { db } = await import('../src/db.js');
 
@@ -196,9 +196,11 @@ test('a ChatGPT run uses the shared memory, records its work and starts Codex as
   assert.equal(start.codexHome, codexHome());
   assert.equal(start.apiKeyInEnv, false);
   const c = start.config;
+  assert.ok(codexExecArgs({ folder: '.', instructions: '' }).includes('--no-subagents'), 'saving leaves out the tools the app does not use');
+  assert.ok(!codexExecArgs({ folder: '.', instructions: '', saveTokens: false }).includes('--no-subagents'));
   assert.equal(c.tool_output_token_limit, 6000);
   assert.equal(c.model_auto_compact_token_limit, 110000);
-  assert.match(c.developer_instructions, /Search first.*\n- Keep command output short.*\n- Run affected tests/);
+  assert.match(c.developer_instructions, /take few, large steps.*\n- Make all edits that belong together.*\n- Then run the affected tests once/);
   assert.match(c.developer_instructions, /current_task/);
   assert.equal(c.approval_policy, 'never');
   assert.equal(start.effort, 'high');

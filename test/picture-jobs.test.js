@@ -429,7 +429,7 @@ test('thread collection rejects escapes, links and mismatched folders', () => {
 
 test('picture exec is ephemeral and disables additional tools without changing coding', () => {
   const base = { folder: tmp, memoryUrl: 'http://localhost/unused', instructions: '' };
-  const coding = codexExecArgs(base);
+  const coding = codexExecArgs({ ...base, saveTokens: false });
   const pictures = codexExecArgs({ ...base, pictures: true });
   for (const arg of ['--ephemeral', '--ignore-user-config', '--no-subagents', 'features.shell_tool=false',
     'features.view_image=false', 'web_search="disabled"', 'mcp_servers={}']) {
