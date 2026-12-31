@@ -28,6 +28,12 @@ let output = '';
 let fakeOutput = '';
 let sessionBody;
 
+// The app process inherits the test's time zone. Its billing month and voice day both start at local midnight.
+function localDay() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
 before(async () => {
   const api = express();
   api.use(express.json());
@@ -141,6 +147,7 @@ test('voice sessions require the signed-in browser and a saved key, and return o
   assert.equal(sessionBody.session.tool_choice, 'auto');
   assert.ok(sessionBody.session.tools.some(({ name }) => name === 'propose_change'));
   assert.match(sessionBody.session.instructions, /Only after one clear yes/);
+  assert.ok(sessionBody.session.instructions.includes(Intl.DateTimeFormat().resolvedOptions().timeZone));
 });
 
 test('tool allowlist, safe reads and navigation reject secrets, deletion and unknown pages', async () => {
@@ -219,7 +226,7 @@ test('a new hard-task agent gets its own defaults, and a new backup when it was 
     const db = new DatabaseSync(path.join(data, 'app.db'));
     try {
       db.prepare('INSERT INTO openrouter_spending(month, cost_usd) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET cost_usd = excluded.cost_usd')
-        .run(`${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`, cost);
+        .run(localDay().slice(0, 7), cost);
     } finally { db.close(); }
   };
   await call('PUT', '/api/settings', { openrouter_monthly_cap_usd: 1 });
@@ -237,13 +244,14 @@ test('a new hard-task agent gets its own defaults, and a new backup when it was 
 
 // Follow-up to PR #51: an agent OpenAI refuses coding agents to is not "out of usage" on the card.
 test('the card names an agent OpenAI refuses coding agents to in the shared words, never out of usage', async () => {
+  const retryAt = Date.now() + 6 * 3_600_000;
   const hold = (on) => {
     const db = new DatabaseSync(path.join(data, 'app.db'));
     try {
       if (!on) db.prepare("DELETE FROM agent_holds WHERE agent = 'openai'").run();
       else {
         db.prepare("INSERT INTO agent_holds (agent, reason, until, until_known, set_at, hold_minutes) VALUES ('openai', 'refused', ?, 0, ?, 360)")
-          .run(Date.now() + 6 * 3_600_000, new Date().toISOString());
+          .run(retryAt, new Date().toISOString());
       }
     } finally { db.close(); }
   };
@@ -251,7 +259,8 @@ test('the card names an agent OpenAI refuses coding agents to in the shared word
   try {
     const backup = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'kimi', backup: 'openai' } }]);
     // A refusal does not end at its hold's end: the app tries again then, as the pages say.
-    assert.match(backup.summary, /The backup OpenAI API is not allowed to run coding agents \(the app tries again [^)]+\)\./);
+    const localTime = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(retryAt);
+    assert.ok(backup.summary.includes(`The backup OpenAI API is not allowed to run coding agents (the app tries again ${localTime}).`));
     const swapped = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'openai' } }]);
     assert.match(swapped.summary, /OpenAI API is not allowed to run coding agents \(the app tries again [^)]+\)\. New hard tasks use their backup Kimi until then\./);
     assert.doesNotMatch(`${backup.summary} ${swapped.summary}`, /out of usage|coding agents until/);
@@ -330,7 +339,9 @@ test('Realtime usage joins OpenAI spending, daily minutes are enforced, and the 
   const db = new DatabaseSync(path.join(data, 'app.db'));
   try {
     db.prepare("INSERT INTO openai_spending(month, cost_usd) VALUES ('2999-01', 0) ON CONFLICT(month) DO UPDATE SET cost_usd = 0").run();
-    const month = new Date().toISOString().slice(0, 7);
+    const today = localDay();
+    assert.equal(db.prepare('SELECT day FROM voice_usage WHERE seconds > 0').get().day, today);
+    const month = today.slice(0, 7);
     db.prepare('INSERT INTO openai_spending(month, cost_usd) VALUES (?, 1) ON CONFLICT(month) DO UPDATE SET cost_usd = 1').run(month);
   } finally { db.close(); }
   const capped = await call('POST', '/api/voice/session', { session_id: 'voice-test' }, 400);

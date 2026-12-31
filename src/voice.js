@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { db, transaction } from './db.js';
 import { requireBrowser } from './auth.js';
 import { requestAttribution } from './attribution.js';
-import { getSetting, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
+import { getSetting, DEFAULTS, SIGN_IN_SETTINGS, SYSTEM_TIMEZONE } from './settings.js';
 import { AGENTS, EFFORTS, currentMonthKey, getProject, listProjects, openAiMonthCost, setProjectOrder } from './projects.js';
 import { getTaskLevels, validateTaskLevels } from './taskLevels.js';
 import { LEVEL_LABELS, parseTaskLevels, validTaskBackup } from '../public/js/taskLevels.js';
@@ -57,7 +57,7 @@ const CHANGE_TYPES = new Set(['settings', 'task_level', 'project', 'create_proje
 const PROJECT_FIELDS = new Set(['agent', 'model', 'effort', 'turn_limit', 'max_minutes', 'enabled', 'schedule', 'keep_going', 'sidebar_folder', 'sidebar_folder_id']);
 
 function dayKey(now = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: SYSTEM_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
   const part = (type) => parts.find((item) => item.type === type).value;
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
@@ -291,7 +291,7 @@ function unavailableText(agent) {
   const status = agentAvailability(agent);
   if (status.available) return null;
   const reason = status.reason === 'cap' ? 'at its monthly cap' : outWords(status.reason).replace(/^is /, '');
-  const when = status.until ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(status.until)) : null;
+  const when = status.until ? new Intl.DateTimeFormat('en-GB', { timeZone: SYSTEM_TIMEZONE, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(status.until)) : null;
   const until = when == null ? '' : status.reason === 'refused' ? ` (the app tries again ${when})` : ` until ${when}`;
   return `${reason}${until}`;
 }
@@ -482,7 +482,7 @@ export const VOICE_TOOLS = [
   { type: 'function', name: 'open_page', description: 'Open an app page: settings page ID, usage, schedules, new, home, or a project and optional setup/memory/runs/files tab.', parameters: { type: 'object', properties: { page: { type: 'string' }, project: { type: ['string', 'number'] } }, required: ['page'] } },
 ];
 
-export const VOICE_INSTRUCTIONS = `You are the owner's voice assistant in Claude Agent Runner. Answer by voice in one or two short sentences, in the owner's language (English or Turkish). Never read lists or JSON aloud. Use tools for facts; never invent settings, values, models, projects or results. Use Europe/Istanbul for times unless the project says another time zone.
+export const VOICE_INSTRUCTIONS = `You are the owner's voice assistant in Claude Agent Runner. Answer by voice in one or two short sentences, in the owner's language (English or Turkish). Never read lists or JSON aloud. Use tools for facts; never invent settings, values, models, projects or results. Use the app's time zone (${SYSTEM_TIMEZONE}) for times unless the project specifies another time zone.
 
 Before changing anything, call get_status or get_settings as needed, then propose_change. Read its plain summary and ask "Shall I?" Only after one clear yes, do it, okay or Turkish equivalent, call apply_change once with that change_id. Never ask for confirmation twice and never apply without a proposal. undo_last_change restores the previous values of the last reversible applied change.
 

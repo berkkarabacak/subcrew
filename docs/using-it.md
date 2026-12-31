@@ -127,4 +127,4 @@ Handle credentials, sign-in and sign-out, project or file deletion, backup resto
 
 Voice uses OpenAI Realtime (`gpt-realtime`, Marin voice). Save a key under **Settings → OpenAI API**. Without one, the panel links there and the text box explains the requirement. The server keeps the saved key. The browser receives a temporary credential.
 
-Realtime counts toward the **OpenAI API monthly cap**. **Voice minutes per day** defaults to 30 and resets at midnight Europe/Istanbul. Set it to zero to disable voice. The microphone tooltip and panel explain exhausted allowances.
+Realtime counts toward the **OpenAI API monthly cap**. **Voice minutes per day** defaults to 30 and resets at midnight in the app's time zone. Set it to zero to disable voice. The microphone tooltip and panel explain exhausted allowances.
