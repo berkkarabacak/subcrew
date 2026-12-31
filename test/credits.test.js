@@ -290,7 +290,7 @@ const levels = {
 };
 const ready = { codex: null, kimi: null, antigravity: null, openai: null, claude: null, openrouter: null };
 
-test('subscriptions first, the one that refills soonest with plenty left at the top; then unknown; then little left; then paid by dollars', () => {
+test('subscriptions first: the owner\'s choice, then the one that refills soonest with plenty left at the top; then unknown; then little left; then paid by dollars', () => {
   const now = Date.now();
   const ranked = credits.rankAgents({
     level: 'hard', levels, now, standInOrder: [], problems: ready,
@@ -299,8 +299,8 @@ test('subscriptions first, the one that refills soonest with plenty left at the 
       openai: paid(40), claude: paid(10, 100), openrouter: paid(12, 20),
     },
   });
-  assert.deepEqual(ranked.suggested_order.map((entry) => entry.agent), ['kimi', 'codex', 'antigravity', 'openai', 'openrouter', 'claude']);
-  const [kimi, codex, antigravity, openai] = ranked.suggested_order;
+  assert.deepEqual(ranked.suggested_order.map((entry) => entry.agent), ['codex', 'kimi', 'antigravity', 'openai', 'openrouter', 'claude']);
+  const [codex, kimi, antigravity, openai] = ranked.suggested_order;
   assert.match(kimi.why, /^Subscription \(no per-use cost\): about 45% left \(estimate\), refills .+; use it before it refills\. The owner's backup for hard work\.$/);
   assert.match(codex.why, /80% left \(reported 0 min ago\), refills .+\. The owner's choice for hard work\.$/);
   assert.doesNotMatch(codex.why, /use it before/, 'five days is not soon');
@@ -308,6 +308,13 @@ test('subscriptions first, the one that refills soonest with plenty left at the 
   assert.match(antigravity.why, /only about 20% left \(estimate\)/);
   assert.equal(openai.why, 'Paid per use: $40.00 of its $50.00 monthly cap left.');
   assert.deepEqual(ranked.not_suggested, []);
+
+  const known = { codex: sub(62, 5 * DAY, 'reported', now), antigravity: sub(100, 3 * DAY, 'estimate', now), openai: paid(40), claude: paid(10, 100), openrouter: paid(12, 20) };
+  const first = (kimi, problems = ready) => credits.rankAgents({ level: 'medium', levels: { medium: { agent: 'kimi', model: 'k-flash', effort: '', backup: 'codex' } }, now, standInOrder: [], problems, credits: { ...known, kimi } }).suggested_order[0];
+  assert.equal(first(sub(null, null, 'unknown', now)).agent, 'kimi', 'the owner\'s choice is first, also when nobody knows what it has left');
+  assert.equal(first(sub(null, null, 'unknown', now)).model, 'k-flash');
+  assert.notEqual(first(sub(5, DAY, 'reported', now)).agent, 'kimi', 'but not when it is nearly used up');
+  assert.notEqual(first(sub(80, DAY, 'reported', now), { ...ready, kimi: 'signin' }).agent, 'kimi', 'or cannot work');
 
   const unknownFirst = credits.rankAgents({ level: 'medium', levels, now, standInOrder: [], problems: ready, credits: {
     codex: sub(null, null, 'unknown', now), kimi: { ...sub(null, null, 'unknown', now), learning: true }, antigravity: sub(25, HOUR, 'estimate', now),

@@ -577,7 +577,8 @@ function skipReason(agent, credit, problem) {
 }
 
 /**
- * The agents to use for `level`'s work, best first. Subscriptions first (they cost nothing per use), the one that
+ * The agents to use for `level`'s work, best first. Subscriptions first (they cost nothing per use): the owner's
+ * choice for the level (Settings → Task levels) while it can work and has 10% or more left, then the one that
  * refills soonest with plenty left at the top ("use it before it refills"), then those whose share left is not known,
  * then those with little left; then paid agents under their cap, most dollars left first (no cap set: last). Agents
  * that are not ready, held, or have less than 10% left (estimates too) are not suggested.
@@ -600,7 +601,7 @@ export function rankAgents({ level, levels = getTaskLevels(), credits, problems,
   const subscriptions = suggested.filter((agent) => !PAID_AGENTS.includes(agent)).sort((a, b) => {
     const ca = credits[a];
     const cb = credits[b];
-    return tier(ca) - tier(cb) || resetMs(ca) - resetMs(cb) || (cb.left_percent ?? 0) - (ca.left_percent ?? 0) || rankOf(a) - rankOf(b);
+    return Number(b === entry?.agent) - Number(a === entry?.agent) || tier(ca) - tier(cb) || resetMs(ca) - resetMs(cb) || (cb.left_percent ?? 0) - (ca.left_percent ?? 0) || rankOf(a) - rankOf(b);
   });
   const paid = suggested.filter((agent) => PAID_AGENTS.includes(agent)).sort((a, b) => {
     const la = credits[a].left_usd ?? -1;

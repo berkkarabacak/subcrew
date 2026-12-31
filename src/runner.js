@@ -598,7 +598,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     emit('projects-changed', {});
     agentChanged = { from, to: project.agent, note };
     if (restart) restart = { ...restart, sessionId: null, accountId: null };
-  } else if (!restart && !project.session_id && project.conversation_id) {
+  } else if (!review && !restart && !project.session_id && project.conversation_id) {
     // The project's agent has no session of its own in this conversation yet, and another agent did its last work:
     // the availability watcher gave this idle project back to its own agent (swapHomeIfIdle), or the first session
     // after a swap saved nothing (stopped at once, failed before its first step). This session continues the same

@@ -197,8 +197,8 @@ answer is `unknown` (`source` says "Learning: …"). Never treat an estimate as 
 
 Each level in `task_levels` lists agents in `suggested_order`, best first.
 
-- Subscriptions come first. Among them, the one that refills soonest with plenty left (30% or more) is at the top:
-  use it before it refills. Then the ones whose share is not known, then those with little left.
+- Subscriptions come first. The owner's choice for the level (Settings → Task levels) is at the top while it can work.
+  Then comes the one that refills soonest with plenty left (30% or more): use it before it refills. Then the ones whose share is not known, then those with little left.
 - Paid agents come after, most dollars left first, and only while under their cap.
 - Agents with less than 10% left (estimates count too), agents that are out, and agents that are not set up are not
   suggested. Find them in `not_suggested`.
