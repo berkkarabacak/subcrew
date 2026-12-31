@@ -528,7 +528,8 @@ function reviewRunHtml(run) {
 }
 
 function reviewHtml(run) {
-  if (!run.review_status) return '';
+  // The repair has the same review as the change: name it once.
+  if (!run.review_status || run.review_repair_of != null) return '';
   if (run.review_status === 'findings') return `<span>Reviewed by ${esc(agentLabel(run.review_agent))}: ${run.review_findings_count} point${run.review_findings_count === 1 ? '' : 's'}, sent back once</span>`;
   if (run.review_status === 'passed') return `<span>Reviewed by ${esc(agentLabel(run.review_agent))}: no problems found</span>`;
   if (run.review_status === 'not_run') return `<span>Review not run: ${esc(run.review_detail)}</span>`;
@@ -555,15 +556,15 @@ function answeredHtml(run) {
 
 function renderTurnEnd(turn) {
   const r = turn.run;
+  if (r.trigger === 'review') {
+    turn.end.classList.add('result-card');
+    turn.end.innerHTML = resultHtml(r, null, view.project.folder);
+    return;
+  }
   const starter = r.user_message ? `<span class="end-started">Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>` : '';
   if (r.status === 'running') {
     const checking = ['queued', 'running'].includes(r.review_status) ? 'Reviewing risky changes' : r.check_status === 'queued' ? 'Waiting to run checks' : ['running', 'retrying'].includes(r.check_status) ? 'Running checks' : '';
     turn.end.innerHTML = (checking ? `<div class="end-row running">${checking}</div>` : '') + (starter ? `<div class="end-row running">${starter}</div>` : '') + answeredHtml(r);
-    return;
-  }
-  if (r.trigger === 'review') {
-    turn.end.classList.add('result-card');
-    turn.end.innerHTML = resultHtml(r, null, view.project.folder);
     return;
   }
   const agent = r.agent ?? view.project.agent;
@@ -637,7 +638,8 @@ function resultContext() {
 function refreshActions() {
   const busy = Boolean(view.continuing || view.restoring || view.project.active_run_id || activeTurn());
   for (const turn of view.turns.values()) {
-    if (turn.run.status === 'running') continue;
+    // A running turn and a reviewer's turn have no buttons.
+    if (turn.run.status === 'running' || turn.run.trigger === 'review') continue;
     const { undo, resume } = resultActions(turn.run, { ...view, guest: state.guest, busy });
     const restore = $('[data-restore]', turn.end);
     const next = $('[data-continue]', turn.end);

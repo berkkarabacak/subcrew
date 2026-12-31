@@ -1528,7 +1528,7 @@ async function finishProjectReview(run, project, sessionStatus = 'success') {
   let started;
   try {
     started = startRun(projectId, 'review', {
-      attribution: run,
+      attribution: attributionFromRow(run),
       review: { reviewOf: runId, agent, prompt, requestRunId: rootId, conversationId: run.conversation_id },
     });
   } catch (err) {
@@ -1584,8 +1584,9 @@ async function finishReviewedRun(runId, project, ctx, changedFiles, status, summ
   } else {
     outcome = { reviewStatus: 'passed', detail: 'No problems found.', agent: reviewer.agent };
   }
-  emit('run-updated', { projectId, runId, conversationId: ctx.conversationId, status });
   finalizeReview(run, project, outcome);
+  // After the outcome is saved: the open chat shows it on the reviewer's line.
+  emit('run-updated', { projectId, runId, conversationId: ctx.conversationId, status });
 }
 
 // A check belongs to the finished agent turn. Restart only the command, never replay the agent's work.
