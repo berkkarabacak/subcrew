@@ -223,7 +223,19 @@ version when the owner asks with `deploy/release.sh` (next part), or without any
 cd /opt/agent-runner && git pull && deploy/run.sh
 ```
 
-- After building the image, `deploy/run.sh` runs `docker exec agent-runner node src/cli.js pause-new-work`.
+- After building the image, `deploy/run.sh` starts a throwaway container on the app's Docker network. Docker
+  publishes port 4280 on a free port on `127.0.0.1`. The check takes a few seconds, uses no app data and
+  removes the container before continuing. It runs before pausing work and repeats if the idle wait takes
+  ten seconds or more. Both `auto-deploy.sh` and `release.sh` use this check.
+  - If Docker cannot start the container, the release stops and the live container stays up. A firewall
+    restart can erase Docker's iptables rules even while existing containers still work. Restarting Docker
+    with `systemctl restart docker` restores its network rules. Plan for possible interruptions to other
+    containers on the host, then retry the release manually.
+  - If only HTTPS to `https://example.com/` fails, the script warns and continues. Check outbound access
+    and DNS if agents cannot connect.
+  - To skip the check for one run, use `SKIP_DOCKER_PREFLIGHT=1 deploy/run.sh` (or set the same variable
+    on `deploy/release.sh`). This bypass is not saved and risks downtime if Docker cannot publish ports.
+- After the check, `deploy/run.sh` runs `docker exec agent-runner node src/cli.js pause-new-work`.
   Running sessions finish normally and new messages queue up. Keep going waits. Each project with a schedule
   due during the pause runs once after it ends, provided it is still the same day in that project's time zone.
   Settings → Help shows when the pause began. An older version without the command only waits for idle.
@@ -264,7 +276,9 @@ Since the end of December 2026 GitHub Actions is not used, so this server tests 
   `.github/agent-cli-checks.mjs` in throwaway containers (at most 4 CPUs and 3 GB, last in line for the CPU), and
   calls `agent-runner-deploy` only when everything passed. Test files that failed get one second try, one at a time;
   the result names them.
-- `install` also refreshes `/usr/local/sbin/agent-runner-deploy`: run it again after `deploy/auto-deploy.sh` changed.
+- **Before the first automatic release with the Docker check**, refresh the installed helper from the updated
+  scripts. On a timer server, run `deploy/release.sh install` again. For GitHub Actions, repeat the
+  `deploy/auto-deploy.sh install` step below. Older helpers can restart the live app during rollback.
 - What failed is not tried again by itself. `status` says so and names the log in `/var/lib/agent-runner-release/failed`.
 - **Not tested by this server:** Windows, ARM64, HTTPS with `deploy/https.sh`, `shellcheck` and the Chromium tests for the app and Flow helper.
   The owner's Windows laptop runs `scripts/windows-tests.ps1` separately and publishes the **Windows tests** commit status.
@@ -321,7 +335,8 @@ checks (the "CI" workflow) is brought to this server by itself.
 - It adds the user `agent-runner-deploy`, without a password. Its key can only start
   `/usr/local/sbin/agent-runner-deploy <commit>`, as root through one sudo rule: no shell, no other command.
 - An update only takes a commit of GitHub's `main` that is newer than the one running. It runs `deploy/run.sh` and
-  `deploy/smoke-test.sh` immediately. If either fails, it puts the previous version back.
+  `deploy/smoke-test.sh` immediately. If the Docker startup check fails, the helper restores only the previous
+  checkout and leaves the running container alone. Other failures still trigger the usual rollback.
 - The local smoke test ends with `docker exec agent-runner node src/cli.js agent-check --changed`. A remote
   `BASE` skips this step. Set `SKIP_AGENT_CHECK=1` for one local smoke test or add that line to
   `/etc/agent-runner/run.env` for automatic updates and commands run through sudo. Remove the line to re-enable checks.

@@ -93,6 +93,35 @@ else
   grep -q 'No swap limit support' <<<"$info" || limits+=(--memory-swap "$MEMORY")
 fi
 
+# Let Docker choose a free loopback port. Use the app's network and limits,
+# but never mount its data or start a second copy of the server.
+options=("${limits[@]}" --security-opt no-new-privileges --cap-drop ALL)
+if [ -n "$NETWORK" ]; then options+=(--network "$NETWORK"); fi
+check_start() (
+  if [ "${SKIP_DOCKER_PREFLIGHT:-}" = 1 ]; then return 0; fi
+  local probe="$NAME-preflight-$$-$RANDOM" status=0
+  echo "== Checking that Docker can start a container with a published port"
+  # --rm handles normal exits. A failed port setup or a timeout can leave a container behind.
+  trap 'timeout -k 1s 2s docker rm -f "$probe" >/dev/null 2>&1 || true' EXIT
+  trap 'exit 1' HUP INT TERM
+  timeout -k 1s 6s docker run --rm --name "$probe" -p 127.0.0.1::4280 "${options[@]}" "$IMAGE" node -e '
+    // Only the running probe can report an HTTPS failure. Any HTTP response is enough.
+    const offline = () => process.exit(42)
+    setTimeout(offline, 3000)
+    require("node:https").get("https://example.com/", () => process.exit(0)).on("error", offline)
+  ' || status=$?
+  if [ "$status" -eq 42 ]; then
+    echo "WARNING: The new container started but could not reach the internet over HTTPS. Continuing the update." >&2
+  elif [ "$status" -ne 0 ]; then
+    echo "ERROR: Docker could not start a test container with a published port. The running app was not stopped." >&2
+    echo "A firewall restart can remove Docker's network rules. Restarting Docker (systemctl restart docker) restores them. Then retry the release." >&2
+    exit 1
+  fi
+)
+
+# Exit 78 tells auto-deploy.sh that there is no container change to roll back.
+check_start || exit 78
+
 wait_for_idle() {
   local busy remaining deadline next_report
   echo "== Waiting up to $WAIT_IDLE_MINUTES minutes for running sessions"
@@ -124,7 +153,13 @@ if docker container inspect "$NAME" >/dev/null 2>&1; then
     WAIT_IDLE_MINUTES=0
   fi
   if (( WAIT_IDLE_MINUTES > 0 )) && [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
+    wait_started=$SECONDS
     wait_for_idle
+    # Docker's rules can change during an hour-long wait. Recheck after a polling interval.
+    if (( SECONDS - wait_started >= 10 )) && ! check_start; then
+      timeout 5s docker exec "$NAME" node src/cli.js resume-new-work >/dev/null || true
+      exit 78
+    fi
   fi
   echo "== Stopping the old container (interrupted agent runs resume at startup)"
   docker stop -t 40 "$NAME" >/dev/null || true
@@ -136,10 +171,8 @@ run=(-d --name "$NAME" --restart unless-stopped --stop-timeout 40
   -e RUNNER_PUBLIC_URL="$APP_URL" -e TZ="$TZ_NAME"
   -p "127.0.0.1:$PORT:4280"
   -v "$DATA:/data$VOLUME_LABEL"
-  "${limits[@]}"
-  --security-opt no-new-privileges --cap-drop ALL
+  "${options[@]}"
   --log-driver json-file --log-opt max-size=10m --log-opt max-file=3)
-if [ -n "$NETWORK" ]; then run+=(--network "$NETWORK"); fi
 docker run "${run[@]}" "$IMAGE" >/dev/null
 
 echo "== Waiting for the app"

@@ -89,7 +89,7 @@ status_it() {
 
 # update_to COMMIT [local]
 update_to() {
-  local commit="$1" from="${2:-main}" before=""
+  local commit="$1" from="${2:-main}" before="" run_status=0
   [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "Usage: agent-runner-deploy <commit id, 40 characters> | status"
   [ -d "$APP_DIR/.git" ] || fail "$APP_DIR is not a copy of the code (deploy/HANDOVER.md, section 4)."
   install -d -m 755 "$STATE"
@@ -114,7 +114,8 @@ update_to() {
   git -C "$APP_DIR" checkout --quiet -B main "$commit"
   git -C "$APP_DIR" branch --quiet --set-upstream-to=origin/main main 2>/dev/null || true
   echo "== Updating to $(git -C "$APP_DIR" log -1 --format='%h %s')"
-  if "$APP_DIR/deploy/run.sh" && "$APP_DIR/deploy/smoke-test.sh"; then
+  "$APP_DIR/deploy/run.sh" || run_status=$?
+  if [ "$run_status" -eq 0 ] && "$APP_DIR/deploy/smoke-test.sh"; then
     echo "$commit" >"$STATE/deployed"
     note "updated to $(short "$commit")"
     echo "OK: updated to $(short "$commit")."
@@ -122,6 +123,10 @@ update_to() {
   fi
   echo "== The new version did not pass its checks: putting $(short "$before") back" >&2
   git -C "$APP_DIR" checkout --quiet -B main "$before"
+  # run.sh stopped at the Docker preflight. Re-running the old script could stop a healthy app.
+  if [ "$run_status" -eq 78 ]; then
+    fail "Docker's startup check failed. The running app was left alone."
+  fi
   WAIT_IDLE_MINUTES=0 "$APP_DIR/deploy/run.sh" >/dev/null 2>&1 || true
   fail "The update to $(short "$commit") failed its checks, so $(short "$before") runs again."
 }
