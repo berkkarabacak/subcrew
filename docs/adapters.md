@@ -55,6 +55,6 @@ The app caps tool results at 24,000 characters. With **Save tokens**, it starts 
 
 `public/js/voice.js` connects over WebRTC to `/realtime/calls`. Function calls use `oai-events`. Arguments go to `POST /api/voice/tool`. Only allowlisted operations run. Proposals bind to the browser session and a random conversation ID. They expire after five minutes and work once. Voice shares `updateSettingsFromBody`, `updateProjectFromBody`, `createProjectFromBody`, availability and `sendMessageTicket` with the UI and MCP.
 
-`response.done` usage goes to `/api/voice/usage`. Text and audio use catalog prices where available, otherwise a conservative $0.60/minute estimate. Costs join `openai_spending`. Elapsed time joins `voice_usage` by Europe/Istanbul day. `GET /api/voice/status` controls availability and the timer.
+`response.done` usage goes to `/api/voice/usage`. Text and audio use catalog prices where available, otherwise a conservative $0.60/minute estimate. Costs join `openai_spending`. The app records elapsed time in `voice_usage` by calendar day in `SYSTEM_TIMEZONE`. The assistant uses this zone for availability times and as the default unless a project specifies another zone. `GET /api/voice/status` controls availability and the timer.
 
 The shared microphone and responsive panel need no build step. Tests in `test/voice.test.js`, `test/voice-ui.test.js` and the Realtime pricing cases in `test/openai.test.js` fake all OpenAI calls.
