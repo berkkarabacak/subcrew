@@ -275,6 +275,8 @@ test('MCP clones the full repository and exposes its base and publish tool', asy
     name: 'GitHub work', agent: 'kimi', brief: 'Write and test the project files.', repo: 'owner/repo',
   });
   assert.equal(project.github_repo, 'owner/repo');
+  assert.equal(project.created, true, 'an older client still creates the requested clone');
+  assert.match(project.hint, /send_message.*Web form.*new_chat: true/);
   assert.equal(project.github_base, 'main');
   assert.equal(git(project.folder, 'rev-parse', '--is-shallow-repository'), 'false');
   assert.match(git(project.folder, 'branch', '-r'), /origin\/other-base/);
@@ -284,6 +286,37 @@ test('MCP clones the full repository and exposes its base and publish tool', asy
   assert.equal((await tool('get_project', { project: project.id })).github_repo, 'owner/repo');
   assert.equal((await tool('list_projects', {})).find((p) => p.id === project.id).github_base, 'main');
   assert.ok((await client.listTools()).tools.some((t) => t.name === 'publish'));
+});
+
+test('the master can check for reuse without contacting GitHub, or explicitly create another clone', async () => {
+  const args = { name: 'Parallel files', agent: 'kimi', brief: 'A separate independent feature.', repo: 'owner/repo' };
+  const before = [gitRequests, apiRequests.length];
+  const reuse = await tool('create_project', { ...args, repo: 'https://github.com/Owner/REPO.git', force_new: false });
+  assert.equal(reuse.created, false);
+  assert.ok(reuse.hint.includes(`project: ${project.id} (GitHub work)`), reuse.hint);
+  assert.deepEqual([gitRequests, apiRequests.length], before);
+  const other = await tool('create_project', { ...args, force_new: true });
+  assert.equal(other.created, true);
+  assert.equal(other.hint, undefined);
+  const database = new DatabaseSync(path.join(data, 'app.db'));
+  try {
+    const change = database.prepare('UPDATE projects SET github_repo = ?, agent = ?, created_at = ? WHERE id = ?');
+    const recent = new Date().toISOString();
+    for (const fields of [['another/repo', 'kimi', recent], ['owner/repo', 'codex', recent], ['owner/repo', 'kimi', '2000-01-01']]) {
+      change.run(...fields, other.id);
+      assert.match((await tool('create_project', { ...args, force_new: false })).hint, /GitHub work/);
+    }
+    change.run('owner/repo', 'kimi', recent, other.id);
+    database.prepare('INSERT INTO chat_queue(project_id, text, created_at) VALUES (?, ?, ?)').run(other.id, 'queued', recent);
+    assert.match((await tool('create_project', { ...args, force_new: false })).hint, /GitHub work/);
+    database.prepare('DELETE FROM chat_queue WHERE project_id = ?').run(other.id);
+    assert.match((await tool('create_project', { ...args, force_new: false })).hint, /Parallel files/);
+  } finally {
+    database.close();
+  }
+  const map = '/memories/shared/map.md';
+  await tool('memory', { project: other.id, action: 'write', path: map, content: 'Start in the root README.' });
+  assert.equal((await tool('memory', { project: project.id, action: 'read', path: map })).content, 'Start in the root README.');
 });
 
 test('an edited session pushes one commit and opens a draft pull request', async () => {
@@ -306,6 +339,7 @@ test('an edited session pushes one commit and opens a draft pull request', async
   const run = await logs(first.session.id);
   assert.equal(run.restore_ref.type, 'zip');
   assert.match(run.logs.find((l) => l.type === 'prompt').content, /Git clone of owner\/repo, on branch agent\/.* with base main/);
+  assert.ok(run.logs.find((l) => l.type === 'prompt').content.includes(`checked_commit="${remoteHead('main')}"`));
   const waited = await tool('wait_for_reply', { project: project.id, wait_seconds: 1 });
   assert.deepEqual(waited.session.github, github);
   const conversation = await tool('get_conversation', { project: project.id });
@@ -321,6 +355,7 @@ test('nothing changes for a question, and a follow-up adds a commit to the same 
   const answer = await send('[fake:answer]');
   assert.equal(answer.session.github.pushed, false);
   assert.equal(answer.session.github.commit, undefined);
+  assert.doesNotMatch((await logs(answer.session.id)).logs.find((l) => l.type === 'prompt').content, /<repository_map/);
   assert.equal(apiRequests.some(([method]) => method === 'POST'), false);
   assert.equal(remoteHead(old.branch), old.commit);
   current = await send('[fake:chatty] Build the game');
@@ -335,6 +370,7 @@ test('nothing changes for a question, and a follow-up adds a commit to the same 
 test('a new chat branches from the latest base and can fall back to a normal pull request', async () => {
   git(other, 'switch', 'main');
   fs.writeFileSync(path.join(other, 'base.txt'), 'base updated');
+  for (let i = 0; i < 25; i++) fs.writeFileSync(path.join(other, `changed-${i}.txt`), 'private diff content');
   git(other, 'add', '-A');
   commit(other, 'Update base');
   git(other, 'push', 'origin', 'main');
@@ -347,6 +383,10 @@ test('a new chat branches from the latest base and can fall back to a normal pul
   assert.equal(current.session.github.error, undefined);
   assert.notEqual(current.session.github.branch, first.session.github.branch);
   assert.equal(current.session.github.pull_request.number, 2);
+  const prompt = (await logs(current.session.id)).logs.find((l) => l.type === 'prompt').content;
+  assert.match(prompt, /Start in the root README\.[\s\S]*Files changed since that commit:\nbase\.txt/);
+  assert.match(prompt, /… \(2 more\)/);
+  assert.doesNotMatch(prompt, /base updated|private diff content/);
   const summary = await api('GET', `/api/projects/${project.id}`);
   assert.equal(summary.pull_request.number, 2, 'the project badge follows its current chat');
   assert.equal(prs[1].draft, undefined);

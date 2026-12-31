@@ -1,6 +1,8 @@
 import { getEntry, parsePlan, parseProgress } from './memory.js';
 import { MEMORY_TOOL, SEARCH_TOOL } from './memoryTools.js';
 import { SYSTEM_TIMEZONE } from './settings.js';
+import { MAP_PATH, MAP_LIMIT, repositoryMap } from './repositoryMap.js';
+import { changedSinceMap } from './github.js';
 
 export const SYSTEM_APPEND = `
 You are running unattended as a scheduled session of the "Claude Agent Runner". No human is watching and nobody can answer questions during the run, so never wait for input.
@@ -24,6 +26,21 @@ export const CHAT_SYSTEM_APPEND = SYSTEM_APPEND.replace(
   'You are working on this project for its owner through the "Claude Agent Runner" app. The owner chats with you in the app and watches your work live, but can only reply after you finish your turn. Never wait for input: do the work, or ask your question at the end of your reply and stop.\n'
 );
 
+const handoverRule = 'Use at most 10 lines. Include key files, what you decided and why, tests run and results, open points and the next step.';
+
+export async function repositorySnapshot(project) {
+  if (!project.github_repo) return '';
+  const map = repositoryMap(project.id);
+  const commit = map?.checked_commit;
+  const changes = commit ? await changedSinceMap(project.folder, commit) : '';
+  return `
+Shared across this GitHub repo. Correct errors in ${MAP_PATH} with the memory tool. Add only what saves the next agent time (where things live, run/test commands, traps, lasting decisions). Keep it within ${MAP_LIMIT} characters.
+<repository_map path="${MAP_PATH}" checked_commit="${commit || 'unknown'}">
+${map?.content || '(no note yet)'}
+</repository_map>
+${changes ? `Files changed since that commit:\n${changes}\n` : ''}`;
+}
+
 /** How the progress note is kept in chat sessions (only when something changed). */
 const chatMemoryRule = (stamp) => `Your memory (the "memory" tool, paths under /memories) is how this conversation and the scheduled sessions hand over to each other.
 - Check memory and the project folder before you change anything.
@@ -32,12 +49,13 @@ const chatMemoryRule = (stamp) => `Your memory (the "memory" tool, paths under /
   - Done: ...
   - Failed / problems: ...
   - Next step: <the exact next step>
+- ${handoverRule}
 - Questions that change nothing need no progress entry.`;
 
 /**
  * The first message of a new conversation started from the chat: standing rules, memory snapshot and the message.
  */
-export function buildChatPrompt(project, message, { now = new Date() } = {}) {
+export function buildChatPrompt(project, message, { now = new Date(), repository = '' } = {}) {
   const brief = getEntry(project.id, '/memories/brief.md')?.content ?? '(missing)';
   const plan = getEntry(project.id, '/memories/plan.md')?.content ?? '';
   const progress = getEntry(project.id, '/memories/progress.md')?.content ?? '';
@@ -50,7 +68,7 @@ ${chatMemoryRule(localTime)}
 Current date and time: ${localTime} (${project.timezone}).
 
 # Memory snapshot (taken by the app now)
-
+${repository}
 <brief path="/memories/brief.md">
 ${brief.trim()}
 </brief>
@@ -72,7 +90,7 @@ ${String(message).trim()}
 /** A message from the owner in a conversation that is already going on. */
 export function chatTurnPrompt(project, message, { now = new Date() } = {}) {
   const localTime = sessionStamp(project.timezone, now);
-  return `[Message from the owner, sent through the app at ${localTime}. If you change files or make decisions, record them in memory as usual (plan, and a progress entry appended at the end of /memories/progress.md titled "## ${localTime} — ...").]
+  return `[Message from the owner, sent through the app at ${localTime}. If you change files or make decisions, record them in memory as usual (plan, and a progress entry appended at the end of /memories/progress.md titled "## ${localTime} — ..."). ${handoverRule}]
 
 ${String(message).trim()}`;
 }
@@ -92,6 +110,7 @@ Follow this procedure:
    - Done: ...
    - Failed / problems: ...
    - Next step: <the exact next step for the next session>
+   ${handoverRule}
 7. If you are blocked, stop, mark the plan step [!] blocked, and write the blocker and your question for the owner into the progress entry.
 
 A session that ends without a new progress entry counts as failed.
@@ -113,7 +132,7 @@ function lastProgress(content, count = 3) {
 /** feat/idle-projects: the line a session started by "keep going" (trigger 'continue') gets. */
 export const KEEP_GOING_LINE = 'Started automatically because nothing was waiting. Do the next open plan step.';
 
-export function buildPrompt(project, { now = new Date(), trigger = null } = {}) {
+export function buildPrompt(project, { now = new Date(), trigger = null, repository = '' } = {}) {
   const brief = getEntry(project.id, '/memories/brief.md')?.content ?? '(missing)';
   const plan = getEntry(project.id, '/memories/plan.md')?.content ?? '';
   const progress = getEntry(project.id, '/memories/progress.md')?.content ?? '';
@@ -126,7 +145,7 @@ export function buildPrompt(project, { now = new Date(), trigger = null } = {}) 
 Current date and time: ${localTime} (${project.timezone}).
 
 # Memory snapshot (taken by the app at session start)
-
+${repository}
 <brief path="/memories/brief.md">
 ${brief.trim()}
 </brief>
@@ -155,4 +174,5 @@ export const progressFollowUp = (stamp) => `You ended the session without append
 - Done: ...
 - Failed / problems: ...
 - Next step: ...
+${handoverRule}
 Also update step statuses in /memories/plan.md if needed. Do not do any other work.`;

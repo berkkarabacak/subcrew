@@ -17,13 +17,14 @@ import { attributionText, requestAttribution } from './attribution.js';
 import { bus, emit } from './events.js';
 import { appVersion, isInside } from './paths.js';
 import { getSetting, pausedSince } from './settings.js';
-import { AGENTS, listProjects, getProject, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS, EFFORTS } from './projects.js';
+import { AGENTS, listProjects, getProject, setProjectFields, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS, EFFORTS } from './projects.js';
+import { parseRepo } from './github.js';
 import {
   sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue,
-  queueDelivery, restartedRun, restartRequest, MAX_MESSAGE_LENGTH,
+  queueDelivery, restartedRun, restartRequest, MAX_MESSAGE_LENGTH, projectFolderBusy,
 } from './runner.js';
 import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
-import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
+import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath, parseProgress } from './memory.js';
 import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
 import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
@@ -71,13 +72,14 @@ const LIST_LIMIT = 500;
 export const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: the subscriptions ChatGPT (agent "codex"), Kimi ("kimi") and Antigravity ("antigravity", a Google AI plan), and the paid OpenAI API ("openai"), Claude ("claude") and OpenRouter ("openrouter"). Their work uses the app's accounts. A project is a folder one agent works in, plus a memory (brief, plan, progress notes) kept between its sessions.
 
 - Several people may share this app. Please only work on projects the user named or that you created, and ask the user before undo or turning a schedule or keep going on.
-- Start with list_projects. Use create_project for new work, with the goal in its brief. To choose an agent, give create_project a level (easy, medium or hard) instead of an agent: the owner's Settings → Task levels pick the agent and a backup. status shows each agent's default_model and model_count (models: true lists the IDs).
+- Start with list_projects. Continue the chat for a follow-up on the same change. For a new task in the same code, send_message with new_chat: true in an existing project. Use a new project only for other code or simultaneous work in separate files. Use several agents on one task only for independent parts.
+- For a repo, use create_project with force_new: false to suggest reuse before cloning. Pass from (project ID or "chat:ID") for the last hand-over. To use the owner's agent and backup, give create_project a level (easy, medium or hard).
 - Before you choose an agent, read status: each agent's credits and each level's suggested_order. Prefer subscriptions; agent "suggested" takes the top subscription (a paid agent only with allow_paid). Details in CLAUDE_CODE.md.
 - Never switch a project to another agent yourself in the middle of a conversation: start a new project, or new_chat in a project made for that agent.
 - send_message gives a project's agent a task or follow-up and waits for its reply. If it is not done within the wait you get a ticket: call wait_for_reply until the status is no longer "working" or "queued".
 - Never send a message again because a call failed, timed out or was cut off (for example "terminated"): it may have arrived. Check with wait_for_reply or get_conversation first.
 - When an agent runs out, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows availability and projects_on_stand_in. A message that answers "waiting_for_agent" starts by itself, so do not send it again.
-- A message continues the current conversation; new_chat starts a fresh one. Messages sent while the agent works wait in its queue, in order.
+- Messages to a busy agent queue in order.
 - send_to_projects sends up to 10 messages in one call (wait_seconds 0 gives tickets at once). Then wait_for_reply with the tickets and wait_for "any", repeating with still_waiting until it is empty, or "all".
 - To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle, and give each project that became idle its next job. Pass the previous reply's checked_at as since.
 - Check the work: files, get_conversation (everything the agent said; a reply holds only its final message) and memory. A finished GitHub session's github field gives the pull request or why publishing failed; publish retries.
@@ -103,9 +105,12 @@ const waitField = z
   );
 const waitMode = z.enum(['any', 'all']).default('any').describe('Return when any ticket finishes, or wait for all tickets. Either mode returns when the time is up.');
 const replyDetail = z.boolean().optional().describe('Include changed file lists, timing, steps and message details (default false).');
+const fromField = z.union([z.number().int().positive(), z.string().regex(/^(?:(?:chat|project):)?[1-9]\d*$/)])
+  .optional().describe('Include only the latest progress entry from a project ID or "chat:ID" (conversation_id).');
 const messageFields = {
   project: projectRef,
   message: z.string().min(1).max(MAX_MESSAGE_LENGTH),
+  from: fromField,
   new_chat: z.boolean().optional().describe('Start a fresh conversation (a fresh agent session; it still knows the project from its memory)'),
 };
 const scheduleField = z
@@ -279,15 +284,78 @@ function newTicket({ kind, projectId, runId = null, queueId = null }) {
   return { id, kind, projectId, runId, queueId };
 }
 
-export async function sendMessageTicket(p, { message, new_chat }, helpers) {
+// Suggestions use only local, indexed state. They must never depend on a clone, a model or agent readiness.
+const reuseCandidates = db.prepare(`SELECT p.id, p.name, COALESCE((
+    SELECT ended_at FROM runs WHERE project_id = p.id AND status != 'skipped' ORDER BY id DESC LIMIT 1
+  ), p.created_at) AS recent FROM projects p
+  WHERE github_repo = ? COLLATE NOCASE AND agent = ? AND home_agent IS NULL AND picture_provider IS NULL
+    AND (? IS NULL OR github_base = ?) AND NOT EXISTS (SELECT 1 FROM chat_queue WHERE project_id = p.id)
+  ORDER BY recent DESC, p.id DESC`);
+const recentSessions = db.prepare(`SELECT turns, input_tokens FROM runs
+  WHERE conversation_id = ? AND project_id = ? AND status NOT IN ('running', 'skipped') ORDER BY id DESC LIMIT 10`);
+const hasQueue = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? LIMIT 1');
+
+function reuseHint(repo, agent, base) {
+  try {
+    const since = new Date(Date.now() - 14 * 86400_000).toISOString();
+    for (const p of reuseCandidates.iterate(parseRepo(repo), agent, base || null, base || null)) {
+      if (p.recent < since) break;
+      if (!projectFolderBusy(p.id)) return `For this repo, use send_message with project: ${p.id} (${p.name}), new_chat: true.`;
+    }
+  } catch { /* Optional advice never prevents creation. */ }
+}
+
+function chatHint(p) {
+  try {
+    if (!p.conversation_id || p.fresh_pending || projectFolderBusy(p.id) || hasQueue.get(p.id)) return;
+    const sessions = recentSessions.all(p.conversation_id, p.id);
+    const last = sessions[0];
+    if (sessions.length >= 10 || (last?.turns > 0 && last.input_tokens / last.turns > 120_000)) {
+      return 'This chat is large. Continue for follow-ups, or use new_chat: true for a new task.';
+    }
+  } catch { /* Optional advice never prevents sending. */ }
+}
+
+// Each edit holds the text BEFORE it. The next edit (or current entry) gives the progress as this run left it,
+// even for older conversations and projects that have since started another chat.
+const chatProgress = db.prepare(`SELECT r.project_id, r.agent_note, h.id AS edit
+  FROM runs r JOIN projects p ON p.id = r.project_id AND p.picture_provider IS NULL
+  LEFT JOIN conversation_meta c ON c.conversation_id = r.conversation_id
+  LEFT JOIN memory_history h ON h.project_id = r.project_id AND h.path = '/memories/progress.md'
+    AND h.changed_by = 'run #' || r.id
+  WHERE r.conversation_id = ? AND c.deleted_at IS NULL AND r.status != 'running'
+    AND (h.id IS NOT NULL OR r.agent_note IS NOT NULL)
+  ORDER BY r.id DESC, h.id DESC LIMIT 1`);
+const nextProgressEdit = db.prepare(`SELECT previous_content FROM memory_history
+  WHERE project_id = ? AND path = '/memories/progress.md' AND id > ? ORDER BY id LIMIT 1`);
+
+function handoverFrom(from) {
+  if (from == null) return null;
+  const chat = String(from).startsWith('chat:');
+  const id = Number(String(from).split(':').at(-1));
+  const run = chat && chatProgress.get(id);
+  const pid = chat ? run?.project_id : getProject(id)?.id;
+  const next = run?.edit && nextProgressEdit.get(pid, run.edit);
+  const content = run?.agent_note ?? (next ? next.previous_content : pid && getEntry(pid, '/memories/progress.md')?.content);
+  const entry = parseProgress(content).at(-1);
+  if (!entry) throw new Error('No hand-over found. Use a project ID or "chat:ID" with a progress entry.');
+  const lines = redact(`## ${entry.title}\n${entry.body}`).split(/\r?\n/);
+  const note = lines.slice(0, 10).join('\n').slice(0, 2000);
+  return `<handover from="${chat ? 'chat' : 'project'}:${id}">\n${note}\n</handover>\n\n`;
+}
+
+export async function sendMessageTicket(p, { message, new_chat, from }, helpers) {
   const text = message.trim();
   if (!text) throw new Error('The message is empty.');
   // Starting the agent needs it to be ready; a message that only joins the queue does not.
   if (!activeRunId(p.id) && !pausedSince()) await helpers.ensureAgentReady(p);
-  const r = sendMessage(p.id, text, { newConversation: Boolean(new_chat), attribution: helpers.attribution });
+  const hint = !new_chat && chatHint(p);
+  const r = sendMessage(p.id, text, { newConversation: Boolean(new_chat), attribution: helpers.attribution, handover: handoverFrom(from) });
   if (r.status === 'skipped') throw new Error(`The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
   console.log(`Claude Code sent a message to the project "${p.name}"${r.queued ? ' (it waits in the queue)' : ''}.`);
-  return newTicket(r.queued ? { kind: 'message', projectId: p.id, queueId: r.item.id } : { kind: 'message', projectId: p.id, runId: r.runId });
+  const ticket = newTicket(r.queued ? { kind: 'message', projectId: p.id, queueId: r.item.id } : { kind: 'message', projectId: p.id, runId: r.runId });
+  if (hint && !r.queued) ticket.hint = hint;
+  return ticket;
 }
 
 const unknownTicket = (ticket) => `Unknown ticket "${ticket}". Call wait_for_reply with the project, or read the reply with get_conversation.`;
@@ -549,7 +617,7 @@ async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProg
 
 async function waitFor(t, seconds, extra, helpers, options) {
   const { checks: [check], wait_note } = await waitForTickets([t], seconds, 'any', extra, helpers, ([current]) => progressText(current.data), options);
-  return wait_note ? { ...check.data, wait_note } : check.data;
+  return { ...check.data, ...(wait_note && { wait_note }), ...(t.hint && { hint: t.hint }) };
 }
 
 function batchProgress(checks) {
@@ -566,7 +634,7 @@ async function waitForBatch(entries, seconds, mode, extra, helpers, options) {
   const results = entries.map((entry) => {
     if (entry.error) return entry;
     const { state, data } = checks[index++];
-    const result = { ...data, project: data.project ?? entry.projectId, ticket: entry.id };
+    const result = { ...data, project: data.project ?? entry.projectId, ticket: entry.id, ...(entry.hint && { hint: entry.hint }) };
     if (state !== 'waiting') return result;
     still_waiting.push(entry.id);
     return { ...result, latest_message: data.latest_message ?? null, tool_calls_so_far: data.tool_calls_so_far ?? 0 };
@@ -774,6 +842,8 @@ function buildServer(helpers, viewOnly) {
       allow_paid: z.boolean().optional().describe('With agent "suggested": a paid agent (OpenAI API, Claude, OpenRouter) may be taken when no subscription qualifies (default false)'),
       brief: z.string().min(15).describe('What should be built, in plain words: the goal, the requirements, the constraints'),
       repo: z.string().optional().describe('GitHub owner/name or a github.com URL. The app clones it and publishes changes to a pull request per chat.'),
+      force_new: z.boolean().optional().describe('Use false to return a reuse hint instead of cloning when possible. True always creates. Omit to create with advice for older clients.'),
+      from: fromField,
       base: z.string().optional().describe("Base branch for the pull requests (defaults to the repository's default branch)"),
       folder: z
         .string()
@@ -789,7 +859,7 @@ function buildServer(helpers, viewOnly) {
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
-    async ({ name, agent, level, allow_paid, brief, folder, repo, base, schedule, schedule_on, model, effort, steps, minutes }) => {
+    async ({ name, agent, level, allow_paid, brief, folder, repo, base, force_new, from, schedule, schedule_on, model, effort, steps, minutes }) => {
       // feat/agent-credits: agent "suggested" takes the top suggestion for the level now (status suggested_order).
       const wantsSuggestion = agent === 'suggested';
       if (!wantsSuggestion && Boolean(agent) === Boolean(level)) throw new Error('Give either agent or level.');
@@ -814,6 +884,9 @@ function buildServer(helpers, viewOnly) {
         effort ??= choice.effort;
         if (!validTaskEffort(agent, effort)) throw new Error(`${taskAgent(agent).label} does not offer that thinking effort.`);
       }
+      const hint = repo && !force_new ? reuseHint(repo, agent, base) : undefined;
+      if (hint && force_new === false) return { created: false, hint };
+      const handover = handoverFrom(from);
       if (model && agent !== 'openrouter') {
         const known = await knownModels(agent);
         if (known && !known.includes(model)) throw new Error(`There is no ${agent} model "${model}". Available: ${known.join(', ')}.`);
@@ -822,6 +895,7 @@ function buildServer(helpers, viewOnly) {
         { name, agent, brief, folder, repo, base, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on), task_level: level },
         { appFolder: true, changedBy: 'Claude Code', attribution: helpers.attribution }
       );
+      if (handover) setProjectFields(created.id, { pending_handover: handover });
       if (steps !== undefined || minutes !== undefined) {
         created = await helpers.updateProjectFromBody(getProject(created.id), drop({ turn_limit: steps, max_minutes: minutes }));
       }
@@ -834,6 +908,7 @@ function buildServer(helpers, viewOnly) {
       const outNote = newProjectNote(getProject(created.id)) ?? '';
       const result = drop({
         created: true,
+        hint,
         id: created.id,
         name: created.name,
         agent: created.agent,

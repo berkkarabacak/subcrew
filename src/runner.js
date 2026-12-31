@@ -13,10 +13,10 @@ import { prepareGitHubRun, saveToGitHub } from './github.js';
 import { finalMessage } from './replies.js';
 import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, monthlyCapReached, currentMonthKey, AGENTS, isSubscription, projectRunBlock } from './projects.js';
 import { ensureStandardEntries, getEntry, memoryStore, parsePlan } from './memory.js';
-import { buildPrompt, buildChatPrompt, chatTurnPrompt, progressFollowUp, sessionStamp, SYSTEM_APPEND, CHAT_SYSTEM_APPEND } from './prompt.js';
+import { buildPrompt, buildChatPrompt, chatTurnPrompt, progressFollowUp, sessionStamp, repositorySnapshot, SYSTEM_APPEND, CHAT_SYSTEM_APPEND } from './prompt.js';
 import { createRestorePoint, fingerprintFolder, diffFingerprints } from './restorePoints.js';
 // feat/activity-log: step records, run timing and why a run ended.
-import { createSteps, finishRunActivity, closeInterruptedSteps, runEndReason, setEndReason, stopEndReason, sessionUsageOf } from './activity.js';
+import { createSteps, finishRunActivity, closeInterruptedSteps, runEndReason, setEndReason, stopEndReason, sessionUsageOf, runStepTimes, testResults } from './activity.js';
 import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
 import { openAiStatus } from './agents/codexInfo.js';
@@ -128,14 +128,14 @@ export function queuedMessages(projectId) {
  * Puts a message at the end of the queue. `newConversation`: it starts a new conversation. Messages for that new
  * chat written before it has started continue it, instead of starting yet another one. `attribution` stays with the message.
  */
-export function queueMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION } = {}) {
+export function queueMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION, handover = null } = {}) {
   projectId = Number(projectId);
   const startsNew =
     newConversation && !db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? AND new_conversation = 1 AND held_reason IS NULL').get(projectId);
   const by = attributionFields(attribution);
   const res = db
-    .prepare('INSERT INTO chat_queue(project_id, text, created_at, new_conversation, started_by_kind, started_by, started_by_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(projectId, redactOpenRouter(text), now(), startsNew ? 1 : 0, by.started_by_kind, by.started_by, by.started_by_id);
+    .prepare('INSERT INTO chat_queue(project_id, text, created_at, new_conversation, started_by_kind, started_by, started_by_id, handover) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(projectId, redactOpenRouter(text), now(), startsNew ? 1 : 0, by.started_by_kind, by.started_by, by.started_by_id, handover);
   queueChanged(projectId);
   return queueItem(db.prepare('SELECT * FROM chat_queue WHERE id = ?').get(Number(res.lastInsertRowid)));
 }
@@ -157,8 +157,8 @@ function holdQueued(projectId, reason, id = null, { except = null } = {}) {
 const WAITING_LIKE = `${HELD_WAITING_PREFIX}%`;
 const waitingForAgentRow = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? AND held_reason LIKE ? LIMIT 1');
 const releaseWaitingRows = db.prepare('UPDATE chat_queue SET held_reason = NULL WHERE project_id = ? AND held_reason LIKE ?');
-const insertQueuedFront = db.prepare(`INSERT INTO chat_queue(project_id, text, created_at, new_conversation, held_reason, started_by_kind, started_by, started_by_id, front)
-  VALUES (?, ?, ?, 0, ?, ?, ?, ?, 1)`);
+const insertQueuedFront = db.prepare(`INSERT INTO chat_queue(project_id, text, created_at, new_conversation, held_reason, started_by_kind, started_by, started_by_id, front, handover)
+  VALUES (?, ?, ?, 0, ?, ?, ?, ?, 1, ?)`);
 // A message handed over between turns that the agent never started on goes back to the queue: it no longer counts as
 // delivered to that run (see returnHandOver in executeRun).
 const deliveredAt = db.prepare('SELECT queued_at FROM chat_queue_deliveries WHERE run_id = ? AND seq = ?');
@@ -251,8 +251,8 @@ function repointTickets(runId, seq, queueId) {
  * Puts a request at the front of the queue (held with `heldReason`, if given; `queuedAt`: when it was first queued).
  * Call inside a transaction.
  */
-function queueAtFront(projectId, text, by, heldReason = null, queuedAt = null) {
-  const res = insertQueuedFront.run(projectId, redactOpenRouter(text), queuedAt ?? now(), heldReason, by.started_by_kind ?? null, by.started_by ?? null, by.started_by_id ?? null);
+function queueAtFront(projectId, text, by, heldReason = null, queuedAt = null, handover = null) {
+  const res = insertQueuedFront.run(projectId, redactOpenRouter(text), queuedAt ?? now(), heldReason, by.started_by_kind ?? null, by.started_by ?? null, by.started_by_id ?? null, handover);
   return Number(res.lastInsertRowid);
 }
 
@@ -265,7 +265,7 @@ export function sendNextQueued(projectId) {
   let r;
   try {
     r = startRun(projectId, 'chat', {
-      message: next.text,
+      message: next.text, handover: next.handover,
       newConversation: Boolean(next.new_conversation),
       queueId: next.id,
       attribution: attributionFromRow(next),
@@ -293,7 +293,7 @@ export function sendNextQueued(projectId) {
  * A message from the owner: it starts the agent when the agent is free and nothing else waits, otherwise it joins
  * the queue. Returns the started run ({ runId, conversationId, status }) or { queued: true, item }.
  */
-export function sendMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION } = {}) {
+export function sendMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION, handover = null } = {}) {
   requireRunningApp();
   projectId = Number(projectId);
   // feat/agent-stand-in: messages that wait for an agent go first; this one waits behind them.
@@ -301,7 +301,7 @@ export function sendMessage(projectId, text, { newConversation = false, attribut
     const project = getProject(projectId);
     const reason = projectRunBlock(project?.agent);
     if (reason) throw new Error(reason);
-    const item = queueMessage(projectId, text, { newConversation, attribution });
+    const item = queueMessage(projectId, text, { newConversation, attribution, handover });
     const waiting = project ? plannedAgent(project).waiting : null;
     if (waiting) {
       holdQueued(projectId, waiting.text);
@@ -314,11 +314,11 @@ export function sendMessage(projectId, text, { newConversation = false, attribut
   if (pausedSince() || projectFolderBusy(projectId) || firstWaiting.get(projectId)) {
     const reason = projectRunBlock(getProject(projectId)?.agent);
     if (reason) throw new Error(reason);
-    const item = queueMessage(projectId, text, { newConversation, attribution });
+    const item = queueMessage(projectId, text, { newConversation, attribution, handover });
     sendNextQueued(projectId);
     return { queued: true, item };
   }
-  return startRun(projectId, 'chat', { message: String(text), newConversation, attribution });
+  return startRun(projectId, 'chat', { message: String(text), newConversation, attribution, handover });
 }
 
 /** "Send" for held messages (one, or all of them): they wait for their turn again; the agent starts if it is free. */
@@ -519,11 +519,11 @@ function pickConversation(project, runId, freshReason, forceNew, chat, agentChan
  * or a new one) waits held, with every other waiting message, until its agent is back or another agent can take it.
  * A run without a message (the schedule, Run now) queues nothing; a restart is queued by recoverInterruptedRuns.
  */
-function waitForAgent(project, waiting, { message, newConversation, queueId, attribution, restart }) {
+function waitForAgent(project, waiting, { message, newConversation, queueId, handover, attribution, restart }) {
   let id = null;
   if (!restart) {
     if (queueId != null) id = Number(queueId);
-    else if (message) id = queueMessage(project.id, message, { newConversation, attribution }).id;
+    else if (message) id = queueMessage(project.id, message, { newConversation, attribution, handover }).id;
     holdQueued(project.id, waiting.text);
     rewordWaiting(project.id, waiting.text);
   }
@@ -539,7 +539,7 @@ function waitForAgent(project, waiting, { message, newConversation, queueId, att
  * `onlyAgent` (keep going): start only on this agent. When another agent would do the session now, nothing starts and
  * no row is written: { status: 'agent_changed', agent, note }.
  */
-export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, attribution, restart = null, onlyAgent = null, expectedConversationId = null } = {}) {
+export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, handover = null, attribution, restart = null, onlyAgent = null, expectedConversationId = null } = {}) {
   requireRunningApp();
   projectId = Number(projectId);
   let project = getProject(projectId);
@@ -554,7 +554,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   if (expectedConversationId != null && queuedMessages(projectId).length) refuseContinue();
   const paused = () => {
     if (expectedConversationId != null) refuseContinue();
-    if (message && queueId == null && !restart) return { queued: true, item: queueMessage(projectId, message, { newConversation, attribution }) };
+    if (message && queueId == null && !restart) return { queued: true, item: queueMessage(projectId, message, { newConversation, attribution, handover }) };
     return waitingResult({ agent: project.agent, reason: 'update', text: 'Paused for an update.' });
   };
   if (pausedSince()) return paused();
@@ -570,7 +570,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     return { status: 'agent_changed', agent: plan.agent, note };
   }
   if (plan.waiting && expectedConversationId != null) refuseContinue();
-  if (plan.waiting) return waitForAgent(project, plan.waiting, { message, newConversation, queueId, attribution: attribution === undefined ? defaultAttribution(trigger) : attribution, restart });
+  if (plan.waiting) return waitForAgent(project, plan.waiting, { message, newConversation, queueId, handover, attribution: attribution === undefined ? defaultAttribution(trigger) : attribution, restart });
   let agentChanged = null;
   if (plan.swap !== 'none') {
     const from = project.agent;
@@ -642,6 +642,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     runId,
     conversationId,
     freshReason,
+    handover: handover ?? project.pending_handover,
     message,
     restart,
     // feat/agent-stand-in: { from, to, note } when another agent took over (or the project's own took its work back).
@@ -770,17 +771,17 @@ async function executeRun(project, runId, ctx, initialLog) {
   // feat/activity-log: the step records of this run, and what the agent returned (for its timing and end reason).
   const steps = createSteps({ runId, projectId, ctx });
   let agentOutcome = null;
-  let inFlight = { message: ctx.message, seq: chat && !ctx.restart ? initialLog.seq : 0, limited: true };
+  let inFlight = { message: ctx.message, handover: ctx.handover, seq: chat && !ctx.restart ? initialLog.seq : 0, limited: true };
   /**
    * The agent ended its turn, or the session ended, before it worked on the message handed over (it never started on
    * it, or its turn failed before any step or word): the message goes back to the front of the queue (with its first
    * queue time), its tickets follow it, and it is no longer delivered to this run.
    */
   function returnHandOver() {
-    const { seq: handedSeq, text, attribution } = handOver;
+    const { seq: handedSeq, text, attribution, handover } = handOver;
     handOver = null;
     leftOver = transaction(() => {
-      const id = queueAtFront(projectId, text, attribution, null, deliveredAt.get(runId, handedSeq)?.queued_at);
+      const id = queueAtFront(projectId, text, attribution, null, deliveredAt.get(runId, handedSeq)?.queued_at, handover);
       repointTickets(runId, handedSeq, id);
       undoDelivery.run(runId, handedSeq);
       return id;
@@ -895,7 +896,10 @@ async function executeRun(project, runId, ctx, initialLog) {
     if (ctx.stopReason) throw new RunError('Stopped before the agent started.');
 
     log('system', 'Saving a restore point of the project folder…');
-    const restoreRef = await createRestorePoint(project, runId, getSetting('backup_size_limit_mb'));
+    const [restoreRef, repository] = await Promise.all([
+      createRestorePoint(project, runId, getSetting('backup_size_limit_mb')),
+      repositorySnapshot(project),
+    ]);
     if (restoreRef.type === 'git') log('system', `Restore point saved: git commit ${restoreRef.commit.slice(0, 10)}`);
     else if (restoreRef.type === 'zip') log('system', `Restore point saved (${restoreRef.files} files).`);
     if (restoreRef.warning) log('warning', restoreRef.warning);
@@ -953,9 +957,9 @@ async function executeRun(project, runId, ctx, initialLog) {
         const entry = log('user', queued.text, queued.id);
         queueChanged(projectId);
         const attribution = attributionFields(attributionFromRow(queued));
-        handOver = { seq: entry.seq, text: queued.text, attribution };
-        inFlight = { message: queued.text, seq: entry.seq, limited: true, attribution };
-        return { text: chatTurnPrompt(getProject(projectId) ?? project, queued.text), limited: true };
+        handOver = { seq: entry.seq, text: queued.text, attribution, handover: queued.handover };
+        inFlight = { message: queued.text, seq: entry.seq, limited: true, attribution, handover: queued.handover };
+        return { text: (queued.handover ?? '') + chatTurnPrompt(getProject(projectId) ?? project, queued.text), limited: true };
       }
       if (followUpSent || progressWritten()) return null;
       if (chat && !filesChanged()) return null; // a question that changed nothing needs no progress note
@@ -992,13 +996,13 @@ async function executeRun(project, runId, ctx, initialLog) {
         const restarting = restartTurn();
         const handoff = modelChanged || accountChanged || restarting || ctx.agentChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
         const request = restarting && inFlight.message ? `${RESTART_PROMPT}\n\nOriginal request:\n${inFlight.message}` : inFlight.message;
-        const task = request ? buildChatPrompt(current, request) : buildPrompt(current, { trigger: ctx.trigger });
+        const task = request ? buildChatPrompt(current, request, { repository }) : buildPrompt(current, { trigger: ctx.trigger, repository });
         return githubNote + (project.agent === 'kimi' ? kimiRules : '') +
-          (restarting && !request ? RESTART_PROMPT + '\n\n' : '') + task + handoff;
+          (restarting && !request ? RESTART_PROMPT + '\n\n' : '') + (inFlight.handover ?? '') + task + handoff;
       };
       const freshPrompt = buildFreshPrompt(fresh);
       const prompt = resumeId && restartTurn() ? restartPrompt
-        : resumeId && chat ? githubNote + chatTurnPrompt(fresh, ctx.message) : freshPrompt;
+        : resumeId && chat ? githubNote + (ctx.handover ?? '') + chatTurnPrompt(fresh, ctx.message) : freshPrompt;
       log('prompt', prompt);
       steps.agentStart(); // feat/activity-log
       r = await unlessAbandoned(ADAPTERS[project.agent]({
@@ -1171,9 +1175,14 @@ async function executeRun(project, runId, ctx, initialLog) {
       const needsNote = ctx.stopReason !== 'shutdown' && (chat ? anyChange : status !== 'success');
       if (needsNote && turns > 0 && !progressWritten()) {
         const what = status === 'success' ? 'Chat session changed files' : `Session ended early (run #${runId}, ${status.replace('_', ' ')})`;
+        const files = anyChange && [...changedFiles.added, ...changedFiles.changed, ...changedFiles.removed].slice(0, 12).join(', ');
+        const logs = db.prepare('SELECT seq, type, content FROM run_logs WHERE run_id = ? ORDER BY seq').all(runId);
+        const tests = testResults(runStepTimes(runId), logs);
         agentNote = `## ${sessionStamp(project.timezone)} — ${what}\n` +
-          `- Done: not recorded by the agent. See run #${runId} in the app for the full conversation.\n` +
-          (status === 'success' ? `- Files changed: ${[...changedFiles.added, ...changedFiles.changed, ...changedFiles.removed].slice(0, 12).join(', ')}\n` : `- Problem: ${(error ?? 'unknown').split('\n')[0]}\n`) +
+          `- Done: decisions not recorded by the agent. See run #${runId}.\n` +
+          (files ? `- Files changed: ${files.replace(/[\r\n]/g, ' ').slice(0, 800)}\n` : '') +
+          `- Last tests: ${tests.test_outcome ?? 'none seen'}${tests.earlier_tests_failed ? ' (earlier failures)' : ''}\n` +
+          (status === 'success' ? '' : `- Problem: ${(error ?? 'unknown').split('\n')[0].slice(0, 500)}\n`) +
           `- Next step: check the project folder against the plan, then continue the step that was in progress.\n`;
         const current = progressContent();
         memoryStore(projectId, { changedBy: 'app', onWrite: (p) => memoryWritten.add(p) }).save('/memories/progress.md', `${current.replace(/\s*$/, '')}\n\n${agentNote}`);
@@ -1233,6 +1242,7 @@ async function executeRun(project, runId, ctx, initialLog) {
     const latest = getProject(projectId);
     if (latest) {
       const fields = {};
+      if (project.pending_handover && worked && status !== 'interrupted') fields.pending_handover = null;
       // A session that did work or replied is continued next time. (Kimi counts only tool calls as steps, so a plain
       // answer has none; its session must still be kept, or the next message would forget the conversation.)
       // feat/agent-stand-in: not when the project changed agent meanwhile (its session belongs to the other agent).
@@ -1330,7 +1340,7 @@ function requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps })
     ? `The previous agent (${AGENTS[project.agent].label}) ${OUTAGE_WORDS[outage]} in the middle of this task. Check the project folder and memory for what it already did, then finish the task:\n\n${original}`
     : original;
   transaction(() => {
-    if (text) repointTickets(runId, inFlight.seq, queueAtFront(project.id, text, inFlight.attribution ?? ctx.attribution ?? {}));
+    if (text) repointTickets(runId, inFlight.seq, queueAtFront(project.id, text, inFlight.attribution ?? ctx.attribution ?? {}, null, null, inFlight.handover));
     if (plan.waiting) holdWaiting.run(plan.waiting.text, project.id);
   });
   // The messages that waited already say the same new words at once, not only at the watcher's next look.

@@ -24,6 +24,8 @@ import {
 } from './projects.js';
 import { listFolders, folderNamed, cleanFolderName, deleteFolder } from './sidebarFolders.js';
 import { listEntries, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
+import { MAP_PATH, repositoryMap, repositoryOf, saveMap } from './repositoryMap.js';
+import { parseRepo } from './github.js';
 import { previewSchedule } from './scheduler.js';
 import { STORED_EXTENSIONS } from './restorePoints.js';
 import { DEFAULT_TASK_PROMPT } from './templates.js';
@@ -254,7 +256,8 @@ function projectRecord(p, folderNames) {
   const sidebar_folder = folderNames.get(p.sidebar_folder_id) ?? null;
   // feat/idle-projects: whether "keep going" was on. A restore always turns it off (like the schedule) and says so.
   const keep_going = Boolean(p.keep_going);
-  return { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder, task_level, keep_going };
+  const github = p.github_repo ? { github_repo: p.github_repo, github_base: p.github_base } : {};
+  return { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder, task_level, keep_going, ...github };
 }
 
 export const backupFileName = () => `Claude Agent Runner backup ${now().slice(0, 10)}.zip`;
@@ -271,7 +274,14 @@ export function makeBackup({ withFiles = false } = {}) {
   const fileCount = [...listed.values()].reduce((sum, f) => sum + f.files.length, 0);
   if (zipEntries(projects.length, fileCount) > maxFiles()) throw tooManyFiles(fileCount);
 
-  const memory = new Map(projects.map((p) => [p.id, listEntries(p.id).map((e) => ({ path: e.path, content: e.content, created_at: e.created_at, updated_at: e.updated_at }))]));
+  const memory = new Map(projects.map((p) => [p.id, listEntries(p.id, { shared: false }).map((e) => ({ path: e.path, content: e.content, created_at: e.created_at, updated_at: e.updated_at }))]));
+  const maps = {};
+  for (const p of projects) {
+    const repo = p.github_repo?.toLowerCase();
+    if (!repo || maps[repo]) continue;
+    const map = repositoryMap(p.id);
+    if (map) maps[repo] = { content: map.content, checked_commit: map.checked_commit, updated_at: map.updated_at };
+  }
   const settings = Object.fromEntries(Object.keys(PORTABLE_SETTINGS).map((key) => [key, getSetting(key)]));
   const manifest = {
     app: BACKUP_APP,
@@ -281,6 +291,7 @@ export function makeBackup({ withFiles = false } = {}) {
     created_at: now(),
     made_by: SERVER_MODE ? 'web' : 'desktop',
     includes_files: withFiles,
+    repository_maps: maps,
     projects: projects.map((p) => {
       const line = { id: p.id, name: p.name, agent: p.home_agent || p.agent, memory_entries: memory.get(p.id).length };
       const files = listed.get(p.id);
@@ -512,6 +523,7 @@ async function checkBackup(zip) {
   for (const entry of memory.values()) await readJsonEntry(zip, entry);
 
   return {
+    maps: manifest.repository_maps,
     manifest: {
       app_version: shortText(manifest.app_version),
       made_by: manifest.made_by,
@@ -568,11 +580,25 @@ function cleanRecord(raw) {
   if (!name) return { ...base, reason: 'It has no name.' };
   if (!projectAgent(raw.agent)) return { ...base, reason: `Its agent (${String(raw.agent)}) is not known to this version of the app.` };
   const agent = raw.agent;
+  const github = {};
+  if (raw.github_repo) {
+    try {
+      github.github_repo = parseRepo(raw.github_repo);
+    } catch {
+      return { ...base, reason: 'Invalid GitHub repository.' };
+    }
+    const branch = raw.github_base ?? 'main';
+    if (typeof branch !== 'string' || !branch || /^-|\.\.|@\{|[\x00-\x20\x7f~^:?*\[\\]/.test(branch)) {
+      return { ...base, reason: 'Invalid GitHub base branch.' };
+    }
+    github.github_base = branch;
+  }
   const timezone = cleanTimezone(raw.timezone);
   const efforts = EFFORTS[agent];
   return {
     ...base,
     data: {
+      ...github,
       name,
       agent,
       task_prompt: typeof raw.task_prompt === 'string' && raw.task_prompt.trim() ? raw.task_prompt : DEFAULT_TASK_PROMPT,
@@ -608,6 +634,7 @@ function restoreMemory(projectId, entries) {
     try {
       if (typeof entry?.content !== 'string') throw new Error('no content');
       const entryPath = normalizePath(entry.path);
+      if (entryPath === MAP_PATH && repositoryOf(projectId)) throw new Error('Shared notes are restored separately.');
       store.save(entryPath, entry.content);
       const created = isDate(entry.created_at) ? entry.created_at : now();
       setDates.run(created, isDate(entry.updated_at) ? entry.updated_at : created, projectId, entryPath);
@@ -968,6 +995,17 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
         }
         const memory = restoreMemory(project.id, entries);
         ensureStandardEntries(project.id);
+        const map = data.github_repo && backup.maps?.[data.github_repo.toLowerCase()];
+        if (map) {
+          try {
+            if (typeof map.content !== 'string') throw new Error('Invalid map');
+            saveMap(project.id, map.content, 'create', 'owner (backup)', {
+              importing: true, commit: map.checked_commit ?? null, updatedAt: isDate(map.updated_at) ? map.updated_at : now(),
+            });
+          } catch {
+            report.problems.push(`"${data.name}": the shared repository note could not be restored.`);
+          }
+        }
         const line = {
           old_id: record.old_id,
           id: project.id,

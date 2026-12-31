@@ -2015,3 +2015,65 @@ test('ChatGPT reports what it has left, status suggests it first, and create_pro
     await tool('delete_project', { project: id, confirm_name: p.name, delete_files: true });
   }
 });
+
+test('hand-overs follow the requested chat or project and stay out of user messages', async () => {
+  const args = { agent: 'kimi', brief: 'Check the hand-over between agents.' };
+  const src = await tool('create_project', { ...args, name: 'Source' });
+  const first = await tool('send_message', { project: src.id, message: 'Keep this conversation private.' });
+  const progress = { project: src.id, action: 'write', path: '/memories/progress.md' };
+  const lines = Array.from({ length: 11 }, (_, i) => 'Detail ' + i);
+  await tool('memory', { ...progress, content: ['## Earlier', 'Do not forward.', '## Latest', ...lines].join('\n') });
+  const target = await tool('create_project', { ...args, name: 'Recipient', from: src.id });
+  const project = target.id;
+  const prompt = () => JSON.parse(fs.readFileSync(path.join(desktop.dir, 'prompts.jsonl'), 'utf8').trim().split('\n').at(-1)).text;
+  const message = '[fake:answer] Read the hand-over.';
+  const reply = await tool('send_message', { project, message });
+  assert.equal(reply.status, 'done');
+  assert.match(prompt(), /<handover from="project:\d+">\n## Latest/);
+  assert.match(prompt(), /Detail 8\n<\/handover>/);
+  assert.doesNotMatch(prompt(), /Detail 9|Do not forward|conversation private/);
+  assert.equal((await tool('get_conversation', { project })).sessions[0].messages[0].text, message);
+  await tool('send_message', { project, message, new_chat: true });
+  assert.doesNotMatch(prompt(), /<handover/);
+  await tool('send_message', { project, message, from: 'chat:' + first.session.conversation_id });
+  assert.match(prompt(), /<handover from="chat:\d+">[\s\S]*Fake session work/);
+  assert.doesNotMatch(prompt(), /conversation private|Detail 0|Do not forward|## Latest/);
+  assert.ok((await callTool('send_message', { project, message, from: 'chat:999999' })).isError);
+  const batch = await tool('send_to_projects', { messages: [
+    { project, message: '[fake:slow] [fake:answer] Wait briefly.' },
+    { project, message, from: src.id, new_chat: true },
+  ], wait_for: 'all' });
+  assert.equal(batch.results[1].status, 'done');
+  assert.match(prompt(), /<handover from="project:\d+">\n## Latest/);
+});
+
+test('large chat advice considers only the current idle chat and never changes delivery', async () => {
+  const { id: project } = await tool('create_project', { agent: 'kimi', name: 'Large chat', brief: 'Checking advice for long chats.' });
+  const message = '[fake:answer] A follow-up question.';
+  const first = await tool('send_message', { project, message });
+  assert.equal(first.hint, undefined);
+  const db = new DatabaseSync(path.join(desktop.dir, 'data', 'app.db'));
+  try {
+    const set = db.prepare('UPDATE runs SET turns = 2, input_tokens = ? WHERE id = ?');
+    set.run(240000, first.session.id);
+    const small = await tool('send_message', { project, message });
+    assert.equal(small.hint, undefined);
+    set.run(240002, small.session.id);
+    const large = await tool('send_message', { project, message });
+    assert.match(large.hint, /new_chat: true/);
+    assert.equal(large.session.conversation_id, first.session.conversation_id);
+    const add = db.prepare("INSERT INTO runs (project_id, conversation_id, started_at, trigger, status) VALUES (?, ?, ?, 'chat', 'success')");
+    for (let i = 0; i < 7; i++) add.run(project, first.session.conversation_id, new Date().toISOString());
+    const batch = await tool('send_to_projects', { messages: [
+      { project, message: '[fake:slow] [fake:answer] Stay busy.' }, { project, message },
+    ], wait_for: 'all' });
+    assert.match(batch.results[0].hint, /new_chat: true/);
+    assert.equal(batch.results[1].hint, undefined);
+    const fresh = await tool('send_message', { project, message, new_chat: true });
+    assert.equal(fresh.hint, undefined);
+    assert.notEqual(fresh.session.conversation_id, first.session.conversation_id);
+    assert.equal((await tool('send_message', { project, message })).hint, undefined);
+  } finally {
+    db.close();
+  }
+});

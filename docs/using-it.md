@@ -62,6 +62,12 @@ The sidebar lists projects with their newest conversations first. A blue dot mar
 - **Setup** controls the name, folder, instructions, model, limits and schedule. Optional **Keep going** continues the plan when nothing is waiting. It starts off.
 - **More project actions** at the top right offers **Open project folder** on desktop or **Download project files (ZIP)** on the web. **Open website** appears when available. **Move to sidebar folder** only reorganizes the list.
 
+### Starting the next task
+
+Continue the chat for follow-ups. For a separate task in the same code, use **New chat** in the existing project. Sessions with changes should leave a short progress entry with the key files, decision, tests, open points and next step.
+
+Projects linked to the same GitHub repository share one note under **Memory → Notes** at `/memories/shared/map.md`. Each fresh chat gets this note and up to 24 file names changed since the saved commit. If the commit is unavailable, the agent sees a warning. Agents can correct the note and add useful file locations, commands, pitfalls and decisions within 6,000 characters. Editing or deleting it affects all projects for that repository. Other memory stays with each project.
+
 ### Queue messages or delete chats
 
 Keep typing while an agent works. Messages wait above the composer. The agent gets one after each reply. **Edit** puts a message back in the box. **✕** removes it. After Stop or a failed session, press **Send** or **Send all** to release waiting messages.

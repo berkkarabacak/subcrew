@@ -20,6 +20,8 @@
 
 The app leaves out saved Claude, OpenRouter and OpenAI API keys, the app password, connected app grants, script tokens, agent logins and conversations. Each restored project starts a fresh session with its memory.
 
+For GitHub projects, the ZIP keeps the repository and base branch, plus one copy of the current shared note and its checked commit per repository. Restore preserves any local version of the note. Earlier versions stay in the original app. The separate Markdown import and export cover project memory only. Restore the clone with its `.git` folder and add the GitHub token again before working on it.
+
 ### Restore
 
 1. In the destination app, choose **Settings → More → Backup and restore → Restore from a backup**. Choose the file and press **Restore**. A slow upload can continue as long as data keeps arriving.
