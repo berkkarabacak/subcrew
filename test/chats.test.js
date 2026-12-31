@@ -343,6 +343,17 @@ test('a result action cannot switch chats, queue behind a new chat or undo a new
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE project_id = ?').get(p.id).n, 1);
 });
 
+test('each fresh chat a master agent asks for stays apart, while the app joins what is typed for one new chat', () => {
+  const p = make('Queued tasks');
+  const starts = () => queuedMessages(p.id).map((m) => m.new_conversation);
+  for (const text of ['Task one', 'Task two']) queueMessage(p.id, text, { newConversation: true, attribution: { kind: 'mcp', name: 'Claude', id: '1' } });
+  assert.deepEqual(starts(), [true, true]);
+  clearQueue(p.id);
+  for (const text of ['New chat', 'And this too']) queueMessage(p.id, text, { newConversation: true });
+  assert.deepEqual(starts(), [true, false]);
+  clearQueue(p.id);
+});
+
 test('the real server renames, pins, soft-deletes and restores chats and refuses unsafe requests', async () => {
   const p = make('Web chats');
   const other = make('Another web project');
