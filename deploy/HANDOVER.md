@@ -71,7 +71,7 @@ Then hand over to the owner (section 6) and send the report (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/subcrew.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.11.1"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.12.0"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
@@ -249,6 +249,11 @@ cd /opt/agent-runner && git pull && deploy/run.sh
   in order. Startup clears the pause, including after a rollback. If a deploy stops midway, the pause expires
   after 90 minutes or 15 minutes beyond the requested wait, whichever is longer. Rollbacks and re-runs of the
   recorded deployed commit skip the pause and wait. To end a pause sooner, run `docker exec agent-runner node src/cli.js resume-new-work`.
+- Since 1.12.0, a Kimi chat continued after over 30 minutes or a ChatGPT chat after over 2 hours (and over 120,000 last-call
+  context tokens) starts a fresh session in the same chat to save tokens; interrupted work resumed at startup never does.
+  The database gains `runs.context_tokens` automatically; old runs have NULL and resume as before until a new run finishes.
+  The switch **Fresh start after a long break** under Settings → Runs and limits is on by default, owner-only and in backups;
+  an older backup without it keeps the current setting.
 - An MCP client whose connection was cut can call `wait_for_reply` again with the same ticket. If a backup restore was
   interrupted, upload that backup again.
 

@@ -43,6 +43,7 @@ export const PORTABLE_SETTINGS = {
   task_levels: 'Task levels',
   default_turn_limit: 'Step limit per run',
   save_tokens: 'Save tokens',
+  fresh_after_break: 'Fresh start after a long break',
   default_budget_usd: 'Budget per run (Claude)',
   default_max_minutes: 'Time limit per run (minutes)',
   check_timeout_minutes: 'Check command time limit (minutes)',

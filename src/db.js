@@ -689,6 +689,9 @@ for (const [column, definition] of [
 // The agent session's own token counters at the end of the last run, so a resumed session counts only its new tokens.
 // Runtime state: not in the backup.
 addColumnIfMissing('projects', 'session_usage_json', 'TEXT');
+// Total input (new + cached) of the session's last model call at this run's end (src/longBreak.js); NULL when unknown
+// or from before 1.12.0. Old runs keep NULL and simply continue as before.
+addColumnIfMissing('runs', 'context_tokens', 'INTEGER');
 // Queue wait: the time a message waited for its turn, without the time it was held. Triggers keep the hold time for
 // every way a message is held or released, and stamp each delivery from the queue row that still exists then.
 addColumnIfMissing('chat_queue', 'held_at', 'TEXT');

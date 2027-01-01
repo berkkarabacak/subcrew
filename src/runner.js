@@ -22,7 +22,7 @@ import { changedPathList, matchingReviewPaths, reviewEligibility, chooseReviewAg
 import { createSteps, finishRunActivity, closeInterruptedSteps, runEndReason, setEndReason, stopEndReason, sessionUsageOf, runStepTimes, testResults } from './activity.js';
 import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
-import { openAiStatus } from './agents/codexInfo.js';
+import { openAiStatus, codexHome } from './agents/codexInfo.js';
 import { codexModelChoice, runCodexConversation } from './agents/codex.js';
 import { runAntigravityConversation } from './agents/antigravity.js';
 import { runOpenRouterConversation } from './agents/openrouter.js';
@@ -31,7 +31,9 @@ import { OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { OPENAI_NO_KEY } from './openaiApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 import { accountsFor, sessionAccountStatus, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
-import { recordCodexReading } from './credits.js';
+import { recordCodexReading, readCodexContextTokens } from './credits.js';
+import { readKimiContextTokens } from './agents/kimiRecord.js';
+import { freshStartAfterBreak, freshBreakLogLine, longBreakHandoffText } from './longBreak.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
 import { plannedAgent, swapNote, agentAvailability, agentCandidateReady, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, outageText, HELD_WAITING_PREFIX, rewordWaiting } from './availability.js';
 import { swapProjectAgent, swapProjectHome } from './projects.js';
@@ -406,6 +408,7 @@ const initialRequest = db.prepare("SELECT content FROM run_logs WHERE run_id = ?
 const restartSource = db.prepare('SELECT restart_from, restart_seq FROM runs WHERE id = ?');
 const recordRunAccounts = db.prepare('UPDATE runs SET account_label = ? WHERE id = ?');
 const recordRunCost = db.prepare('UPDATE runs SET cost_usd = ? WHERE id = ?');
+const recordContextTokens = db.prepare('UPDATE runs SET context_tokens = ? WHERE id = ?');
 const addOpenRouterSpend = db.prepare(`INSERT INTO openrouter_spending(month, cost_usd) VALUES (?, ?)
   ON CONFLICT(month) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd`);
 const addOpenAiSpend = db.prepare(`INSERT INTO openai_spending(month, cost_usd) VALUES (?, ?)
@@ -417,6 +420,19 @@ const handoffMessages = db.prepare(`
     AND r.review_of IS NULL AND l.type IN ('user', 'assistant') AND (r.id <> ? OR l.seq <> ?)
   ORDER BY r.id DESC, l.seq DESC LIMIT 10
 `);
+const lastSessionRun = db.prepare(`SELECT ended_at, context_tokens FROM runs
+  WHERE project_id = ? AND session_id = ? AND review_of IS NULL AND status != 'skipped'
+  ORDER BY id DESC LIMIT 1`);
+const lastReplyRun = db.prepare(`SELECT r.id FROM runs r WHERE r.project_id = ? AND r.conversation_id = ?
+  AND r.review_of IS NULL AND r.id <> ? AND EXISTS (
+    SELECT 1 FROM run_logs l WHERE l.run_id = r.id AND l.type = 'assistant' AND TRIM(l.content) <> ''
+  ) ORDER BY r.id DESC LIMIT 1`);
+const turnReplyLines = db.prepare("SELECT seq, type, content FROM run_logs WHERE run_id = ? AND type IN ('assistant', 'tool') ORDER BY seq");
+const handoffBeforeReply = db.prepare(`SELECT l.type, SUBSTR(l.content, 1, 2000) AS content FROM run_logs l JOIN runs r ON r.id = l.run_id
+  WHERE r.project_id = ? AND r.conversation_id = ? AND r.review_of IS NULL
+    AND (r.id < ? OR (r.id = ? AND l.seq < ?)) AND (l.run_id <> ? OR l.seq <> ?)
+    AND l.type IN ('user', 'assistant') AND TRIM(l.content) <> ''
+  ORDER BY r.id DESC, l.seq DESC LIMIT 500`);
 
 export function restartedRun(runId, seq) {
   return restartForTurn.get(runId, seq)?.id;
@@ -440,6 +456,31 @@ function handoffContext(projectId, ctx, requestSeq) {
     .map((entry) => `${entry.type === 'user' ? 'Owner' : 'Agent'}: ${entry.content}`).join('\n\n');
   return '\n\n# Continuing with a new agent session\n\nFiles may already be changed. Look before repeating any work. The most recent request is above.\n' +
     (recent ? `\nRecent messages for context:\n\n${recent}\n` : '');
+}
+
+/**
+ * Hand-over for a fresh start after a long break: the agent's last final reply (complete up to 6,000 characters) and
+ * before it the latest messages (up to 14,000 characters in total, each cut at 2,000). Reviewer runs and automatic
+ * check/review messages are left out; the current request is already in the prompt above the hand-over.
+ */
+function longBreakHandoffContext(projectId, ctx, requestSeq) {
+  const last = lastReplyRun.get(projectId, ctx.conversationId, ctx.runId);
+  let reply = null;
+  let boundRunId = ctx.runId;
+  let boundSeq = requestSeq;
+  if (last) {
+    const rows = turnReplyLines.all(last.id);
+    const lastTool = rows.findLastIndex((l) => l.type === 'tool');
+    let finalRows = rows.slice(lastTool + 1).filter((l) => l.type === 'assistant');
+    if (!finalRows.length) finalRows = rows.filter((l) => l.type === 'assistant').slice(-1);
+    reply = finalRows.map((l) => l.content).join('\n\n').trim() || null;
+    if (finalRows.length) {
+      boundRunId = last.id;
+      boundSeq = finalRows[0].seq;
+    }
+  }
+  const messages = handoffBeforeReply.all(projectId, ctx.conversationId, boundRunId, boundRunId, boundSeq, ctx.runId, requestSeq);
+  return longBreakHandoffText({ reply, messages });
 }
 
 function accountLimitMessage(agent, account, timezone) {
@@ -516,12 +557,14 @@ export function freshSessionReason(project, limits = effectiveLimits(project), {
  * The conversation a new run belongs to: the current one when the agent session continues, a new one (named
  * after this run) when it starts fresh or the current one was deleted. A fresh start whose previous attempt never got
  * a session (for example because Kimi was logged out) stays in that conversation, so retries do not leave empty ones.
+ * A long-break fresh start, like an agent change, stays in the current chat (`longBreak`).
  */
-function pickConversation(project, runId, freshReason, forceNew, chat, agentChanged = false) {
+function pickConversation(project, runId, freshReason, forceNew, chat, agentChanged = false, longBreak = false) {
   const current = project.conversation_id;
   if (!current || forceNew || deletedConversation(current)) return runId;
   // feat/agent-stand-in: another agent continues the same conversation (and GitHub chat branch), with a hand-over.
-  if (agentChanged) return current;
+  // Long break: a fresh session of the same agent also keeps the conversation (and its GitHub branch and PR).
+  if (agentChanged || longBreak) return current;
   if (!freshReason || (project.github_repo && chat && (!project.fresh_pending || project.fresh_after_failure))) return current;
   const started = db.prepare('SELECT 1 FROM runs WHERE conversation_id = ? AND session_id IS NOT NULL AND review_of IS NULL LIMIT 1').get(current);
   return started ? runId : current;
@@ -644,12 +687,24 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
       setProjectFields(projectId, { fresh_pending: 1 });
       project = getProject(projectId);
     }
-    const freshReason = review ? 'risk review' : agentChanged ? 'the agent changed'
+    let freshReason = review ? 'risk review' : agentChanged ? 'the agent changed'
       : restart ? (restart.sessionId ? null : 'no saved agent session for the interrupted run')
       : freshSessionReason(project, undefined, { chat: Boolean(message) });
+    // Fresh start after a long break: only when this run would otherwise continue the saved session of Kimi or
+    // ChatGPT (no freshReason of its own, no agent change). Never for reviews, restarts, check follow-ups or review repairs.
+    let longBreak = null;
+    if (!freshReason && (project.agent === 'kimi' || project.agent === 'codex') && project.session_id) {
+      const last = lastSessionRun.get(projectId, project.session_id);
+      longBreak = freshStartAfterBreak({
+        agent: project.agent, endedAt: last?.ended_at, contextTokens: last?.context_tokens,
+        enabled: getSetting('fresh_after_break'), restart: Boolean(restart), checkFollowUp: Boolean(checkParent || checkAttempt),
+        review: Boolean(review), reviewRepair: Boolean(reviewRepairOf),
+      });
+      if (longBreak) freshReason = 'a long break';
+    }
     const res = insertRun.run(projectId, trigger, now(), 'running', null, null, project.agent, effectiveLimits(project).model, by.started_by_kind, by.started_by, by.started_by_id);
     const runId = Number(res.lastInsertRowid);
-    const conversationId = review?.conversationId ?? restart?.conversationId ?? parent?.conversation_id ?? pickConversation(project, runId, freshReason, newConversation, Boolean(message), Boolean(agentChanged));
+    const conversationId = review?.conversationId ?? restart?.conversationId ?? parent?.conversation_id ?? pickConversation(project, runId, freshReason, newConversation, Boolean(message), Boolean(agentChanged), Boolean(longBreak));
     if (expectedConversationId != null && conversationId !== expectedConversationId) refuseContinue();
     db.prepare(`UPDATE runs SET conversation_id = ?, user_message = ?, restart_from = ?, restart_seq = ?, restart_count = ?,
       check_attempt = ?, check_status = ?, request_run_id = ?, review_of = ?, review_repair_of = ?,
@@ -667,10 +722,10 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
       insertLog.run(runId, initialLog.seq, initialLog.ts, initialLog.type, initialLog.content);
       if (queueId != null) noteDelivery(queueId, runId, initialLog.seq);
     }
-    return { runId, conversationId, freshReason, initialLog };
+    return { runId, conversationId, freshReason, longBreak, initialLog };
   }, 'IMMEDIATE');
   if (!started) return paused();
-  const { runId, conversationId, freshReason, initialLog } = started;
+  const { runId, conversationId, freshReason, longBreak, initialLog } = started;
 
   const ctx = {
     runId,
@@ -682,6 +737,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     checkAttempt,
     previousFailure: checkParent?.check_detail ?? restart?.previousFailure,
     freshReason,
+    longBreak,
     handover: handover ?? project.pending_handover,
     message,
     restart,
@@ -1012,12 +1068,22 @@ async function executeRun(project, runId, ctx, initialLog) {
 
     const usedLabels = [];
     let initialTurnSteps = 0;
+    let longBreakLogged = false;
     let r;
     do {
-      sessionMode = resumeId ? 'resumed' : accountChanged ? 'fresh (account changed)' : ctx.agentChanged ? 'fresh (agent changed)' : 'fresh';
-      log('system', resumeId
-        ? `Continuing the previous ${agent.label} session (run ${fresh.runs_on_session + 1} on this session).`
-        : `Starting a fresh ${agent.label} session (${accountChanged ? `account ${account.label}` : freshReason}). The agent relies on its memory.`);
+      const longBreakStart = !resumeId && !accountChanged && Boolean(ctx.longBreak);
+      sessionMode = resumeId ? 'resumed' : accountChanged ? 'fresh (account changed)' : ctx.agentChanged ? 'fresh (agent changed)' : longBreakStart ? 'fresh (long break)' : 'fresh';
+      if (longBreakStart) {
+        if (!longBreakLogged) {
+          log('system', freshBreakLogLine(ctx.longBreak.breakMs));
+          longBreakLogged = true;
+        }
+      } else {
+        log('system', resumeId
+          ? `Continuing the previous ${agent.label} session (run ${fresh.runs_on_session + 1} on this session).`
+          : `Starting a fresh ${agent.label} session (${accountChanged ? `account ${account.label}` : freshReason}). The agent relies on its memory.`);
+      }
+      sessionAccount = account;
       if (account) {
         attempted.add(account.id);
         usedLabels.push(account.label);
@@ -1036,7 +1102,8 @@ async function executeRun(project, runId, ctx, initialLog) {
       const buildFreshPrompt = (current) => {
         if (ctx.review) return ctx.review.prompt;
         const restarting = restartTurn();
-        const handoff = modelChanged || accountChanged || restarting || ctx.agentChanged || ctx.checkAttempt ? handoffContext(projectId, ctx, inFlight.seq) : '';
+        const handoff = ctx.longBreak ? longBreakHandoffContext(projectId, ctx, inFlight.seq)
+          : modelChanged || accountChanged || restarting || ctx.agentChanged || ctx.checkAttempt ? handoffContext(projectId, ctx, inFlight.seq) : '';
         const request = restarting && inFlight.message ? `${RESTART_PROMPT}\n\nOriginal request:\n${inFlight.message}` : inFlight.message;
         const task = request ? buildChatPrompt(current, request, { repository, check: ctx.checkAttempt }) : buildPrompt(current, { trigger: ctx.trigger, repository });
         return githubNote + (project.agent === 'kimi' ? kimiRules : '') +
@@ -1084,7 +1151,6 @@ async function executeRun(project, runId, ctx, initialLog) {
         r = { sessionId: null, resumed: Boolean(resumeId), outcomes: ['cancelled'], turns: 0 };
       }
 
-      sessionAccount = account;
       // feat/agent-credits: ChatGPT's latest rate limits (what is left of its usage) for this account.
       if (project.agent === 'codex' && r.rateLimits) recordCodexReading(account?.label ?? '', r.rateLimits);
       turns += r.turns;
@@ -1297,6 +1363,20 @@ async function executeRun(project, runId, ctx, initialLog) {
       github ? JSON.stringify(github) : null, check ? 'queued' : unresolved ? 'failed' : null, unresolved || null,
       review.planned ? 'queued' : ctx.review ? null : ctx.reviewRepairOf ? ctx.inheritedReview.status : review.due ? 'not_run' : null, review.planned ? null : review.due ? review.reason ?? null : null, runId
     );
+    // Total input of the session's last model call, saved per run for a later "fresh start after a long break"
+    // decision. Read from the last account's own home; any problem leaves NULL and never fails the run.
+    let contextTokens = null;
+    try {
+      const contextSession = sessionId ?? runSession.get(runId)?.session_id;
+      if (contextSession && project.agent === 'kimi') {
+        contextTokens = readKimiContextTokens(sessionAccount ? extraAccountHome(sessionAccount) : undefined, contextSession);
+      } else if (contextSession && project.agent === 'codex') {
+        contextTokens = await readCodexContextTokens(sessionAccount ? extraAccountHome(sessionAccount) ?? codexHome() : codexHome(), contextSession);
+      }
+    } catch {
+      contextTokens = null;
+    }
+    recordContextTokens.run(contextTokens, runId);
     // feat/activity-log: timing parts, tokens and why the run ended, in the activity log's own update.
     finishRunActivity(runId, {
       steps, startedMs, projectId, agent: project.agent, keepSession: Boolean(sessionId && sessionWorked),

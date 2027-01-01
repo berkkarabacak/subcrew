@@ -293,8 +293,11 @@ const reuseCandidates = db.prepare(`SELECT p.id, p.name, COALESCE((
   WHERE github_repo = ? COLLATE NOCASE AND agent = ? AND home_agent IS NULL AND picture_provider IS NULL
     AND (? IS NULL OR github_base = ?) AND NOT EXISTS (SELECT 1 FROM chat_queue WHERE project_id = p.id)
   ORDER BY recent DESC, p.id DESC`);
+// Runs of the current agent session (since its last fresh start), so a fresh start in the same chat is not called large.
 const recentSessions = db.prepare(`SELECT turns, input_tokens FROM runs
-  WHERE conversation_id = ? AND project_id = ? AND status NOT IN ('running', 'skipped') AND review_of IS NULL ORDER BY id DESC LIMIT 10`);
+  WHERE conversation_id = ? AND project_id = ?
+    AND id >= (SELECT COALESCE(MAX(id), 0) FROM runs WHERE conversation_id = ? AND project_id = ? AND session_mode LIKE 'fresh%' AND review_of IS NULL)
+    AND status NOT IN ('running', 'skipped') AND review_of IS NULL ORDER BY id DESC LIMIT 10`);
 const hasQueue = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? LIMIT 1');
 
 function reuseHint(repo, agent, base) {
@@ -310,7 +313,7 @@ function reuseHint(repo, agent, base) {
 function chatHint(p) {
   try {
     if (!p.conversation_id || p.fresh_pending || projectFolderBusy(p.id) || hasQueue.get(p.id)) return;
-    const sessions = recentSessions.all(p.conversation_id, p.id);
+    const sessions = recentSessions.all(p.conversation_id, p.id, p.conversation_id, p.id);
     const last = sessions[0];
     if (sessions.length >= 10 || (last?.turns > 0 && last.input_tokens / last.turns > 120_000)) {
       return 'This chat is large. Continue for follow-ups, or use new_chat: true for a new task.';

@@ -22,6 +22,7 @@ See who works on what, live, at the top of every page.
 - Review changed files and test results, with subscription-only review for risky paths.
 - Undo sessions with restore points.
 - Switch agents automatically at usage limits.
+- Start Kimi and ChatGPT chats fresh after a long break when context is large, in the same chat, to save tokens.
 - [Get alerts](docs/using-it.md#alerts) and reply from your phone.
 
 ## Quick start
