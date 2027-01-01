@@ -763,9 +763,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS agent_credit_readings (
 )`);
 
 // Nodera (src/nodera.js): work on its items, for the agents here. nodera_work has one row per message of Nodera (its id
-// there, and the address of that Nodera), from the moment it is taken until Nodera has its end. nodera_chats: which chat an item has with an agent, for
-// later comments. nodera_projects: which project here does the work of a Nodera project, by agent.
-// Runtime state of this app and its chats: not in the backup.
+// there, and the address of that Nodera), from the moment it is taken until Nodera has its end. nodera_chats: which
+// chat an item has with an agent, for later comments. nodera_projects: which project here does the work of a Nodera
+// project, by agent. Runtime state of this app and its chats: not in the backup.
 db.exec(`CREATE TABLE IF NOT EXISTS nodera_work (
   id TEXT PRIMARY KEY, address TEXT NOT NULL, job TEXT NOT NULL, agent TEXT NOT NULL, request TEXT NOT NULL,
   taken_at TEXT NOT NULL, project_id INTEGER, ticket TEXT, stop INTEGER NOT NULL DEFAULT 0, ended TEXT
