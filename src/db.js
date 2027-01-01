@@ -582,6 +582,8 @@ addColumnIfMissing('projects', 'github_base', 'TEXT');
 db.exec('CREATE INDEX IF NOT EXISTS projects_repo_agent ON projects(github_repo COLLATE NOCASE, agent)');
 addColumnIfMissing('projects', 'pending_handover', 'TEXT');
 addColumnIfMissing('chat_queue', 'handover', 'TEXT');
+// The chat of the project that a message goes on in, when that is not the chat the project happens to be in.
+addColumnIfMissing('chat_queue', 'conversation_id', 'INTEGER');
 addColumnIfMissing('runs', 'github_branch', 'TEXT');
 addColumnIfMissing('runs', 'github', 'TEXT');
 // Folders in the sidebar that the owner puts projects in (src/sidebarFolders.js). Not folders on disk: a project's own
@@ -689,6 +691,8 @@ for (const [column, definition] of [
 // The agent session's own token counters at the end of the last run, so a resumed session counts only its new tokens.
 // Runtime state: not in the backup.
 addColumnIfMissing('projects', 'session_usage_json', 'TEXT');
+// The same per run, for a message that goes on in an earlier chat.
+addColumnIfMissing('runs', 'session_usage_json', 'TEXT');
 // Total input (new + cached) of the session's last model call at this run's end (src/longBreak.js); NULL when unknown
 // or from before 1.12.0. Old runs keep NULL and simply continue as before.
 addColumnIfMissing('runs', 'context_tokens', 'INTEGER');
@@ -757,6 +761,24 @@ db.exec(`CREATE TABLE IF NOT EXISTS agent_credit_readings (
   agent TEXT NOT NULL, account_label TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, source TEXT NOT NULL, reading TEXT NOT NULL,
   PRIMARY KEY (agent, account_label)
 )`);
+
+// Nodera (src/nodera.js): work on its items, for the agents here. nodera_work has one row per message of Nodera (its id
+// there, and the address of that Nodera), from the moment it is taken until Nodera has its end. nodera_chats: which chat an item has with an agent, for
+// later comments. nodera_projects: which project here does the work of a Nodera project, by agent.
+// Runtime state of this app and its chats: not in the backup.
+db.exec(`CREATE TABLE IF NOT EXISTS nodera_work (
+  id TEXT PRIMARY KEY, address TEXT NOT NULL, job TEXT NOT NULL, agent TEXT NOT NULL, request TEXT NOT NULL,
+  taken_at TEXT NOT NULL, project_id INTEGER, ticket TEXT, stop INTEGER NOT NULL DEFAULT 0, ended TEXT
+);
+CREATE TABLE IF NOT EXISTS nodera_chats (
+  job TEXT PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, conversation_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS nodera_projects (
+  nodera_project TEXT NOT NULL, agent TEXT NOT NULL, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  PRIMARY KEY (nodera_project, agent)
+);
+CREATE INDEX IF NOT EXISTS nodera_projects_project ON nodera_projects(project_id);
+`);
 
 /**
  * Folds the write-ahead log back into app.db, so that app.db alone holds all data. Done when idle: a copy of

@@ -14,6 +14,8 @@ import { mountMemberLimits } from './memberLimits.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountSignInPages } from './signinPages.js';
 import { mountSignInSettings } from './signinSettings.js';
+import { mountNoderaSettings } from './noderaSettings.js';
+import { startNodera, stopNodera } from './nodera.js';
 import { mountSignInProviders } from './signinProviders.js';
 import { mountOAuth } from './oauth.js';
 import { revokeAllOAuthGrants } from './oauthStore.js';
@@ -1600,6 +1602,7 @@ mountMemoryMcp(app);
 
 // ---------- Claude Code: this app as its team of sub-agents (MCP at /api/mcp, see src/controlMcp.js) ----------
 
+mountNoderaSettings(app);
 mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFromBody, updateProjectFromBody, deleteProjectFromApp, restoreRunFolder, publishProject });
 
 // ---------- Read-only REST API for scripts and other agents ----------
@@ -1727,6 +1730,7 @@ async function shutdown(code = 0) {
   trayShuttingDown();
   console.log('Shutting down: stopping active runs…');
   const grace = Number(process.env.RUNNER_SHUTDOWN_GRACE_MS);
+  stopNodera();
   await Promise.all([shutdownPictures(), stopAllRuns(Number.isFinite(grace) && grace > 0 ? grace : undefined), stopLogins()]);
   try {
     const info = JSON.parse(fs.readFileSync(RUNTIME_INFO, 'utf8'));
@@ -1832,6 +1836,8 @@ startAvailabilityWatcher({ releaseWaiting: (projectId) => !activeRunId(projectId
 // feat/idle-projects: "keep going": projects that have it on continue their plan when nothing waits. Its first look is
 // one interval from now, after restart recovery, the catch-up runs and the first look of the availability watcher.
 startKeepGoing();
+// Work from Nodera, when one is connected (Settings → Nodera). After the recovery above, so that it finds its messages.
+startNodera({ ensureAgentReady, runRow, createProjectFromBody });
 const dailyBackup = () => {
   try {
     backupDatabaseIfDue();

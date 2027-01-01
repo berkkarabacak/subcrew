@@ -80,6 +80,7 @@ export const SECRET_SETTINGS = {
   github_client_secret: 'The client secret of the GitHub sign-in (Settings → Sign-in and email)',
   google_client_secret: 'The client secret of the Google sign-in (Settings → Sign-in and email)',
   smtp_password: 'The app password of the mail server (Settings → Sign-in and email)',
+  nodera_key: 'The key for Nodera (Settings → Nodera)',
 };
 /** Settings that belong to one computer, or to the app's own bookkeeping: they stay where they are. */
 export const LOCAL_SETTINGS = [
@@ -89,6 +90,8 @@ export const LOCAL_SETTINGS = [
   'db_recovered', 'copy_settings_hash', 'switch_accounts_on_limit', 'signup_mode',
   // Sign-in and email belong to this server's address and hold people's email addresses: they stay on the server.
   'github_client_id', 'github_signin', 'google_client_id', 'google_signin', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from', 'mail_on', 'mail_last_attempt',
+  // Nodera gives its work to this app only, and never lets a restored copy spend money.
+  'nodera_url', 'nodera_paid_agents',
 ];
 /** Other secrets that are never in a backup (they are not settings). */
 const OTHER_SECRETS = {

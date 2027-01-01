@@ -138,16 +138,18 @@ export function queuedMessages(projectId) {
 /**
  * Puts a message at the end of the queue. `newConversation`: it starts a new conversation. Messages for that new
  * chat written in the app before it has started continue it, instead of starting yet another one. A master agent (MCP)
- * says new_chat for each task it wants apart, so each of those gets its own chat. `attribution` stays with the message.
+ * says new_chat for each task it wants apart, so each of those gets its own chat (and so does each of Nodera's items).
+ * `attribution` stays with the message. `conversationId`: the chat of this project that it goes on in, whichever chat
+ * the project is in when its turn comes.
  */
-export function queueMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION, handover = null } = {}) {
+export function queueMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION, handover = null, conversationId = null } = {}) {
   projectId = Number(projectId);
   const by = attributionFields(attribution);
-  const startsNew = newConversation && (by.started_by_kind === 'mcp' ||
+  const startsNew = newConversation && (['mcp', 'nodera'].includes(by.started_by_kind) ||
     !db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? AND new_conversation = 1 AND held_reason IS NULL').get(projectId));
   const res = db
-    .prepare('INSERT INTO chat_queue(project_id, text, created_at, new_conversation, started_by_kind, started_by, started_by_id, handover) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(projectId, redactOpenRouter(text), now(), startsNew ? 1 : 0, by.started_by_kind, by.started_by, by.started_by_id, handover);
+    .prepare('INSERT INTO chat_queue(project_id, text, created_at, new_conversation, started_by_kind, started_by, started_by_id, handover, conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(projectId, redactOpenRouter(text), now(), startsNew ? 1 : 0, by.started_by_kind, by.started_by, by.started_by_id, handover, startsNew ? null : conversationId);
   queueChanged(projectId);
   return queueItem(db.prepare('SELECT * FROM chat_queue WHERE id = ?').get(Number(res.lastInsertRowid)));
 }
@@ -283,6 +285,7 @@ export function sendNextQueued(projectId) {
     r = startRun(projectId, 'chat', {
       message: next.text, handover: next.handover,
       newConversation: Boolean(next.new_conversation),
+      conversationId: next.conversation_id,
       queueId: next.id,
       attribution: attributionFromRow(next),
     });
@@ -313,8 +316,9 @@ export function sendNextQueued(projectId) {
 /**
  * A message from the owner: it starts the agent when the agent is free and nothing else waits, otherwise it joins
  * the queue. Returns the started run ({ runId, conversationId, status }) or { queued: true, item }.
+ * `conversationId`: an earlier chat of the project that the message goes on in.
  */
-export function sendMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION, handover = null } = {}) {
+export function sendMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION, handover = null, conversationId = null } = {}) {
   requireRunningApp();
   projectId = Number(projectId);
   // feat/agent-stand-in: messages that wait for an agent go first; this one waits behind them.
@@ -322,7 +326,7 @@ export function sendMessage(projectId, text, { newConversation = false, attribut
     const project = getProject(projectId);
     const reason = projectRunBlock(project?.agent);
     if (reason) throw new Error(reason);
-    const item = queueMessage(projectId, text, { newConversation, attribution, handover });
+    const item = queueMessage(projectId, text, { newConversation, attribution, handover, conversationId });
     const waiting = project ? plannedAgent(project).waiting : null;
     if (waiting) {
       holdQueued(projectId, waiting.text);
@@ -335,11 +339,11 @@ export function sendMessage(projectId, text, { newConversation = false, attribut
   if (pausedSince() || projectFolderBusy(projectId) || firstWaiting.get(projectId)) {
     const reason = projectRunBlock(getProject(projectId)?.agent);
     if (reason) throw new Error(reason);
-    const item = queueMessage(projectId, text, { newConversation, attribution, handover });
+    const item = queueMessage(projectId, text, { newConversation, attribution, handover, conversationId });
     sendNextQueued(projectId);
     return { queued: true, item };
   }
-  return startRun(projectId, 'chat', { message: String(text), newConversation, attribution, handover });
+  return startRun(projectId, 'chat', { message: String(text), newConversation, attribution, handover, conversationId });
 }
 
 /** "Send" for held messages (one, or all of them): they wait for their turn again; the agent starts if it is free. */
@@ -562,6 +566,29 @@ function deletedConversation(conversationId) {
   return Boolean(conversationId && db.prepare('SELECT 1 FROM conversation_meta WHERE conversation_id = ? AND deleted_at IS NOT NULL').get(conversationId));
 }
 
+// The last session of a chat that did work: the one its agent goes on with.
+const chatSession = db.prepare(`SELECT agent, status, session_id, session_account_id, session_usage_json FROM runs
+  WHERE project_id = ? AND conversation_id = ? AND session_id IS NOT NULL AND (turns > 0 OR status = 'success') AND review_of IS NULL
+  ORDER BY id DESC LIMIT 1`);
+const sessionTotals = db.prepare('SELECT COUNT(*) AS runs, SUM(cost_usd) AS cost FROM runs WHERE project_id = ? AND session_id = ? AND review_of IS NULL');
+
+/**
+ * Brings the project back to one of its earlier chats, with the agent session of that chat. Without one to go on with
+ * (another agent had it, it failed, or the folder has moved) the next session starts fresh and reads what was said.
+ */
+function openChat(project, conversationId) {
+  const last = chatSession.get(project.id, conversationId);
+  const moved = project.session_folder && !samePath(project.session_folder, project.folder);
+  const own = last?.agent === project.agent && last.status !== 'failed' && !moved;
+  const totals = own ? sessionTotals.get(project.id, last.session_id) : null;
+  setProjectFields(project.id, {
+    conversation_id: conversationId, fresh_pending: 0,
+    session_id: own ? last.session_id : null, session_account_id: own ? last.session_account_id : null,
+    runs_on_session: totals?.runs ?? 0, session_cost_total: totals?.cost ?? 0, session_usage_json: own ? last.session_usage_json : null,
+  });
+  return getProject(project.id);
+}
+
 export function freshSessionReason(project, limits = effectiveLimits(project), { chat = false } = {}) {
   if (!project.session_id) return 'no previous session';
   if (deletedConversation(project.conversation_id)) return 'the previous chat was deleted';
@@ -603,11 +630,11 @@ function pickConversation(project, runId, freshReason, forceNew, chat, agentChan
  * or a new one) waits held, with every other waiting message, until its agent is back or another agent can take it.
  * A run without a message (the schedule, Run now) queues nothing; a restart is queued by recoverInterruptedRuns.
  */
-function waitForAgent(project, waiting, { message, newConversation, queueId, handover, attribution, restart }) {
+function waitForAgent(project, waiting, { message, newConversation, conversationId, queueId, handover, attribution, restart }) {
   let id = null;
   if (!restart) {
     if (queueId != null) id = Number(queueId);
-    else if (message) id = queueMessage(project.id, message, { newConversation, attribution, handover }).id;
+    else if (message) id = queueMessage(project.id, message, { newConversation, attribution, handover, conversationId }).id;
     holdQueued(project.id, waiting.text);
     rewordWaiting(project.id, waiting.text);
   }
@@ -622,8 +649,9 @@ function waitForAgent(project, waiting, { message, newConversation, queueId, han
  * `queueId`: the queue item the message comes from. `attribution`: who originally asked for it (kept by queued messages).
  * `onlyAgent` (keep going): start only on this agent. When another agent would do the session now, nothing starts and
  * no row is written: { status: 'agent_changed', agent, note }.
+ * `conversationId`: the chat of this project that the message goes on in (default: the one the project is in).
  */
-export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, handover = null, attribution, restart = null, onlyAgent = null, expectedConversationId = null, review = null } = {}) {
+export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, handover = null, attribution, restart = null, onlyAgent = null, expectedConversationId = null, review = null, conversationId: chatId = null } = {}) {
   requireRunningApp();
   projectId = Number(projectId);
   let project = getProject(projectId);
@@ -639,7 +667,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   if (expectedConversationId != null && queuedMessages(projectId).length) refuseContinue();
   const paused = () => {
     if (expectedConversationId != null) refuseContinue();
-    if (message && queueId == null && !restart) return { queued: true, item: queueMessage(projectId, message, { newConversation, attribution, handover }) };
+    if (message && queueId == null && !restart) return { queued: true, item: queueMessage(projectId, message, { newConversation, attribution, handover, conversationId: chatId }) };
     return waitingResult({ agent: project.agent, reason: 'update', text: 'Paused for an update.' });
   };
   if (pausedSince()) return paused();
@@ -659,7 +687,10 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     return { status: 'agent_changed', agent: plan.agent, note };
   }
   if (plan.waiting && expectedConversationId != null) refuseContinue();
-  if (plan.waiting) return waitForAgent(project, plan.waiting, { message, newConversation, queueId, handover, attribution: attribution === undefined ? defaultAttribution(trigger) : attribution, restart });
+  if (plan.waiting) return waitForAgent(project, plan.waiting, { message, newConversation, conversationId: chatId, queueId, handover, attribution: attribution === undefined ? defaultAttribution(trigger) : attribution, restart });
+  // A chat deleted meanwhile does not come back: the message starts a new one.
+  if (deletedConversation(chatId)) [chatId, newConversation] = [null, true];
+  if (chatId != null && project.conversation_id !== chatId) project = openChat(project, chatId);
   let agentChanged = null;
   if (plan.swap !== 'none') {
     const from = project.agent;
@@ -732,7 +763,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     }
     const res = insertRun.run(projectId, trigger, now(), 'running', null, null, project.agent, effectiveLimits(project).model, by.started_by_kind, by.started_by, by.started_by_id);
     const runId = Number(res.lastInsertRowid);
-    const conversationId = review?.conversationId ?? restart?.conversationId ?? parent?.conversation_id ?? pickConversation(project, runId, freshReason, newConversation, Boolean(message), Boolean(agentChanged), Boolean(longBreak));
+    const conversationId = review?.conversationId ?? restart?.conversationId ?? parent?.conversation_id ?? chatId ?? pickConversation(project, runId, freshReason, newConversation, Boolean(message), Boolean(agentChanged), Boolean(longBreak));
     if (expectedConversationId != null && conversationId !== expectedConversationId) refuseContinue();
     db.prepare(`UPDATE runs SET conversation_id = ?, user_message = ?, restart_from = ?, restart_seq = ?, restart_count = ?,
       check_attempt = ?, check_status = ?, request_run_id = ?, review_of = ?, review_repair_of = ?,
@@ -766,6 +797,8 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     previousFailure: checkParent?.check_detail ?? restart?.previousFailure,
     freshReason,
     longBreak,
+    // It goes on in a chat chosen by its message: a session that starts fresh there gets what was said before.
+    chosenChat: chatId != null,
     handover: handover ?? project.pending_handover,
     message,
     restart,
@@ -804,9 +837,11 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   return { runId, conversationId, status: 'running' };
 }
 
-export function stopRun(projectId) {
+/** Stops the project's session. `alone`: only its own work ends, and what waits in the queue goes on after it. */
+export function stopRun(projectId, { alone = false } = {}) {
   const ctx = active.get(Number(projectId));
   if (!ctx) return false;
+  if (alone && !ctx.stopReason) ctx.stopsAlone = true;
   ctx.requestStop('stopped');
   return true;
 }
@@ -1078,7 +1113,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       // goes on to the progress check.
       if (handOver) returnHandOver();
       const queued = !project.check_command && !ctx.checkAttempt && !ctx.reviewRepairOf && leftOver == null && !pausedSince() ? firstWaiting.get(projectId) : null;
-      if (queued && !queued.new_conversation) {
+      if (queued && !queued.new_conversation && (queued.conversation_id ?? ctx.conversationId) === ctx.conversationId) {
         const entry = log('user', queued.text, queued.id);
         queueChanged(projectId);
         const attribution = attributionFields(attributionFromRow(queued));
@@ -1131,7 +1166,7 @@ async function executeRun(project, runId, ctx, initialLog) {
         if (ctx.review) return ctx.review.prompt;
         const restarting = restartTurn();
         const handoff = ctx.longBreak ? longBreakHandoffContext(projectId, ctx, inFlight.seq)
-          : modelChanged || accountChanged || restarting || ctx.agentChanged || ctx.checkAttempt ? handoffContext(projectId, ctx, inFlight.seq) : '';
+          : modelChanged || accountChanged || restarting || ctx.agentChanged || ctx.checkAttempt || ctx.chosenChat ? handoffContext(projectId, ctx, inFlight.seq) : '';
         const request = restarting && inFlight.message ? `${RESTART_PROMPT}\n\nOriginal request:\n${inFlight.message}` : inFlight.message;
         const task = request ? buildChatPrompt(current, request, { repository, check: ctx.checkAttempt }) : buildPrompt(current, { trigger: ctx.trigger, repository });
         return githubNote + (project.agent === 'kimi' ? kimiRules : '') +
@@ -1208,7 +1243,7 @@ async function executeRun(project, runId, ctx, initialLog) {
     if (resumeId && !r.resumed && !r.usageLimit) {
       sessionMode = 'fresh (resume failed)';
       // Regular runs start a new conversation when the old session could not be continued.
-      if (!project.github_repo && !ctx.restart && !ctx.checkAttempt && !ctx.stopReason) {
+      if (!project.github_repo && !ctx.restart && !ctx.checkAttempt && !ctx.stopReason && !ctx.chosenChat) {
         ctx.conversationId = runId;
         db.prepare('UPDATE runs SET conversation_id = ? WHERE id = ?').run(runId, runId);
         setProjectFields(projectId, { conversation_id: runId });
@@ -1471,7 +1506,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       };
       if (ctx.stopReason === 'stopped') {
         holdLeftOver('you pressed Stop');
-        holdQueued(projectId, HELD_STOPPED);
+        if (!ctx.stopsAlone) holdQueued(projectId, HELD_STOPPED);
       } else if (quotaMessage) {
         holdLeftOver('the account’s usage limit was reached');
         holdQueued(projectId, 'Not sent because the previous session reached the account’s usage limit.');
@@ -1577,7 +1612,7 @@ function reviewNote(run, text) {
   emit('log', { ...entry, conversationId: run.conversation_id });
 }
 
-function finalizeReview(run, project, { status = 'success', error = null, reviewStatus, detail = null, agent = null, findings = null, repair = false }) {
+function finalizeReview(run, project, { status = 'success', error = null, reviewStatus, detail = null, agent = null, findings = null, repair = false, alone = false }) {
   const { id: runId, project_id: projectId, conversation_id: conversationId } = run;
   if (detail && reviewStatus === 'not_run') reviewNote(run, detail);
   let queueId = null;
@@ -1591,7 +1626,7 @@ function finalizeReview(run, project, { status = 'success', error = null, review
       review_agent = ?, review_findings = ?, review_queue_id = ? WHERE id = ?`).run(
       status, now(), runEndReason({ status }), error, reviewStatus, detail, agent,
       findings ? JSON.stringify(findings) : null, queueId, runId);
-    if (status === 'stopped' || status === 'failed') holdWaiting.run(status === 'stopped' ? HELD_STOPPED : HELD_FAILED, projectId);
+    if (status === 'stopped' && !alone || status === 'failed') holdWaiting.run(status === 'stopped' ? HELD_STOPPED : HELD_FAILED, projectId);
   });
   active.delete(projectId);
   if (!active.size) checkpoint();
@@ -1630,7 +1665,7 @@ async function finishProjectReview(run, project, sessionStatus = 'success') {
     return;
   }
   if (previousCtx?.stopReason) {
-    return finalizeReview(run, project, { status: 'stopped', error: 'Stopped by the owner.', reviewStatus: 'not_run', detail: 'Review stopped.', agent });
+    return finalizeReview(run, project, { status: 'stopped', error: 'Stopped by the owner.', reviewStatus: 'not_run', detail: 'Review stopped.', agent, alone: previousCtx.stopsAlone });
   }
   db.prepare("UPDATE runs SET review_status = 'running', review_agent = ? WHERE id = ?").run(agent, runId);
   active.delete(projectId);
@@ -1681,7 +1716,7 @@ async function finishReviewedRun(runId, project, ctx, changedFiles, status, summ
   if (restoreFailed) {
     outcome = { status: 'failed', error: 'The reviewer changed files and they could not all be restored.', reviewStatus: 'not_run', detail: 'The reviewer changed files; some changes could not be restored.', agent: reviewer.agent };
   } else if (stopped) {
-    outcome = { status: 'stopped', error: 'Stopped by the owner.', reviewStatus: 'not_run', detail: 'Review stopped.', agent: reviewer.agent };
+    outcome = { status: 'stopped', error: 'Stopped by the owner.', reviewStatus: 'not_run', detail: 'Review stopped.', agent: reviewer.agent, alone: ctx.stopsAlone };
   } else if (tampered) {
     outcome = { reviewStatus: 'not_run', detail: 'The reviewer changed files, so its answer was discarded and the folder was restored.', agent: reviewer.agent };
   } else if (status !== 'success') {
@@ -1756,7 +1791,7 @@ async function finishProjectCheck(run, project) {
       result.status, result.ms ?? null, result.detail ?? null, queueId, status, now(), runEndReason({ status }), error,
       review.planned ? 'queued' : followUp ? null : run.review_repair_of ? run.review_status : review.due ? 'not_run' : null,
       review.planned ? null : followUp ? null : review.due ? review.reason ?? (canReview ? null : stopped ? 'Review stopped.' : 'Checks did not pass.') : null, runId);
-    if (stopped || status === 'failed') holdWaiting.run(stopped ? HELD_STOPPED : HELD_FAILED, projectId);
+    if (stopped && !ctx.stopsAlone || status === 'failed') holdWaiting.run(stopped ? HELD_STOPPED : HELD_FAILED, projectId);
   });
   if (review.planned) return finishProjectReview(db.prepare('SELECT * FROM runs WHERE id = ?').get(runId), project, status);
   active.delete(projectId);

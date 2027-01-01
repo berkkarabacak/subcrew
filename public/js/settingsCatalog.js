@@ -115,6 +115,17 @@ export const SETTINGS_PAGES = {
       row('spending', 'Spent this month', '', { keywords: 'cost usage credit' }),
     ],
   },
+  nodera: {
+    title: 'Nodera', icon: 'list-checks', ownerOrDesktop: true,
+    subtitle: 'Let your agents work on items from Nodera. Each item shows how far they are and what came out.',
+    rows: [
+      row('connection', 'Nodera', '', { keywords: 'connect disconnect tickets items tasks projects jira' }),
+      row('address', 'Address', 'Where you open Nodera.'),
+      row('key', 'Key', 'In Nodera, the owner makes it under Agents.', { keywords: 'token' }),
+      row('paid-agents', 'Use paid agents too', 'Lets Nodera’s work go to OpenAI API, Claude and OpenRouter, which cost money per use.', { keywords: 'cost money' }),
+      row('command', 'Connect with a command', '', { keywords: 'server terminal cli' }),
+    ],
+  },
   'picture-jobs': {
     title: 'Picture jobs', icon: 'picture', ownerOrDesktop: true,
     subtitle: 'Let connected apps make pictures with your API credits or subscriptions.',
@@ -245,7 +256,7 @@ export const SETTINGS_GROUPS = [
   { title: 'App', pages: ['general', 'limits', 'task-levels'] },
   { title: 'Subscription agents', pages: agentPages(true) },
   { title: 'Pay-per-use agents', pages: agentPages(false) },
-  { title: 'Integrations', pages: ['github', 'claude-code', 'picture-jobs'] },
+  { title: 'Integrations', pages: ['github', 'nodera', 'claude-code', 'picture-jobs'] },
   { title: 'Access', pages: ['people', 'account', 'alerts', 'sign-in', 'web-address', 'share'] },
   { title: 'Data and help', pages: ['backup', 'move', 'help'] },
 ];
