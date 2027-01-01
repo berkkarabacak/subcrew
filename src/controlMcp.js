@@ -88,7 +88,7 @@ More:
 - Never switch a project to another agent yourself in the middle of a conversation: start a new project. When an agent runs out, another may do its projects' new work for a while; the project's own agent takes it back by itself.
 - from (project ID or "chat:ID") passes on the last hand-over. Messages to a busy agent queue in order.
 - send_to_projects sends up to 10 messages in one call. Then wait_for_reply with the tickets, repeating with still_waiting until it is empty.
-- To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle with the previous reply's checked_at as since.
+- To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle, and give each project that became idle its next job. Pass the previous reply's checked_at as since.
 - A reply holds only the final message; files, get_conversation and memory show the rest. A GitHub session's github field gives the pull request or why publishing failed; publish retries.
 - stop interrupts an agent; undo puts a project folder back to how it was before a session. delete_project deletes a project: ask the user first unless they asked for it. Its files stay unless delete_files is true.
 - Sessions can have step and time limits (set_limits); paid agents also have budgets. The app stops sessions that seem stuck. status with detail: true shows the checks and the spending.
