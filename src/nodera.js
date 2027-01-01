@@ -26,8 +26,8 @@ const SECOND = 1000;
 /** How long what the agents have left is good for, before it is read again. */
 const AGENTS_MS = 60 * SECOND;
 const ANSWER_MOST = 8 * 1024 * 1024;
-/** Long answers of several agents at once could be more than Nodera takes in one call. */
-const ENDS_AT_ONCE = 10;
+/** Nodera takes 1 MB in one call. Long answers of several agents at once go one call after the other. */
+const ENDS_MOST = 400 * 1024;
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const add = db.prepare('INSERT OR IGNORE INTO nodera_work(id, address, job, agent, request, taken_at) VALUES (?, ?, ?, ?, ?, ?)');
@@ -235,7 +235,11 @@ function workNow() {
       said = { state: 'working', note: 'Subcrew could not look at it just now.' };
     }
     // An end that waits for the next call is still work that Subcrew has.
-    if (['done', 'failed', 'stopped'].includes(said.state) && ++ends > ENDS_AT_ONCE) said = { state: 'working' };
+    if (['done', 'failed', 'stopped'].includes(said.state)) {
+      const size = Buffer.byteLength(JSON.stringify(said));
+      if (ends && ends + size > ENDS_MOST) said = { state: 'working' };
+      else ends += size;
+    }
     const { project_id } = read.get(row.id) ?? row;
     const chat = readChat.get(row.job)?.conversation_id;
     return { id: row.id, ...said, ...(project_id && { place: project_id, address: chatAddress(project_id, chat) }) };

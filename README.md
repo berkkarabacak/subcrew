@@ -24,6 +24,7 @@ See who works on what, live, at the top of every page.
 - Switch agents automatically at usage limits.
 - Start Kimi and ChatGPT chats fresh after a long break when context is large, in the same chat, to save tokens.
 - [Get alerts](docs/using-it.md#alerts) and reply from your phone.
+- [Connect Nodera](docs/nodera.md) and give its work items to your agents.
 
 ## Quick start
 
@@ -103,7 +104,7 @@ Keep keys, backups and agent links private.
 
 ## Guides and help
 
-[Using Subcrew](docs/using-it.md) · [Backups and moving](docs/backup-and-moving.md) · [Server setup](docs/server.md) · [Developers](docs/developers.md)
+[Using Subcrew](docs/using-it.md) · [Nodera](docs/nodera.md) · [Backups and moving](docs/backup-and-moving.md) · [Server setup](docs/server.md) · [Developers](docs/developers.md)
 
 [Troubleshoot](docs/troubleshooting.md) or [report a problem](https://github.com/berkkarabacak/subcrew/issues/new) with steps to reproduce. Omit private details.
 
