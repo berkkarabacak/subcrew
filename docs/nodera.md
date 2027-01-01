@@ -15,6 +15,12 @@ On a server, a command does the second step. It reads the key from its input, so
 docker exec -i agent-runner node src/cli.js connect-nodera https://nodera.example.com < key.txt
 ```
 
+When both run on the same server, Subcrew's container often can't open the server's own public address. Give `deploy/run.sh` the name of Nodera's site once. It restarts Subcrew, and later updates keep it:
+
+```sh
+LOCAL_SITES=nodera.example.com /opt/agent-runner/deploy/run.sh
+```
+
 Subcrew calls Nodera, never the other way round. So Nodera needs no key of Subcrew, and a Subcrew on your own computer can be connected too. **New key** in Nodera ends the old key at once.
 
 ## What happens with an item
@@ -49,7 +55,7 @@ Everyone who may change items in a project of Nodera can give work to your agent
 
 **Settings → Nodera** says how the last call went.
 
-- **Nodera does not answer.** Subcrew tries again by itself, at least once a minute. Work here goes on, and Nodera hears of it later. Nothing is done twice.
+- **Nodera does not answer.** Subcrew tries again by itself, at least once a minute. Work here goes on, and Nodera hears of it later. Nothing is done twice. If both run on the same server, set `LOCAL_SITES` as [above](#connect-it).
 - **Nodera does not know this key.** Somebody made a new key or disconnected Subcrew in Nodera. Connect it again.
 - **The agent can't reach the repository.** Subcrew uses its own GitHub sign-in, under **Settings → GitHub**. It needs access to that repository.
 
