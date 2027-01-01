@@ -218,13 +218,19 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.match(client.getInstructions() ?? '', /give create_project a level \(easy, medium or hard\)/);
   assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with other users');
   assert.match(client.getInstructions() ?? '', /CLAUDE_CODE\.md/, 'it points to the full guide');
-  assert.match(client.getInstructions() ?? '', /Before you choose an agent, read status: each agent's credits/, 'feat/agent-credits');
+  assert.match(client.getInstructions() ?? '', /Before you choose an agent yourself, read status: each agent's credits/, 'feat/agent-credits');
   assert.match(client.getInstructions() ?? '', /Never switch a project to another agent yourself in the middle of a conversation/);
   // Claude Code keeps only the first 4096 characters of a server's instructions: every rule must fit.
   const instructions = client.getInstructions() ?? '';
   assert.ok(instructions.length <= 4096, `the instructions are ${instructions.length} characters; Claude Code cuts them at 4096`);
   for (const rule of [/"waiting_for_agent": it starts by itself, so do not send it again|"waiting_for_agent" starts by itself, so do not send it again/, /To keep agents busy/, /Keep going \(set_schedule keep_going/, /Never send a message again because a call failed/]) {
     assert.match(instructions, rule);
+  }
+  // The Claude desktop app cuts them near 2048: what one safe hand-over needs comes before 'More:'.
+  const first = instructions.slice(0, 2000);
+  assert.ok(instructions.indexOf('\nMore:') > 0 && instructions.indexOf('\nMore:') <= 2000, 'the essential part fits in 2000 characters');
+  for (const rule of [/^Subcrew /, /give create_project a level/, /whole job in one message to one agent/, /wait_for_reply/, /Never send a message again/, /Ask the user before using a paid agent/, /only work on projects the user named or that you created/, /No passwords/]) {
+    assert.match(first, rule);
   }
   // feat/agent-credits: status is compact by default (no model lists), detail: true answers as before.
   const status = await tool('status');

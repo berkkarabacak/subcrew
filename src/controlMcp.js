@@ -67,27 +67,34 @@ const PROGRESS_MS = 5000;
 const READ_LIMIT = 256 * 1024;
 const LIST_LIMIT = 500;
 
-// Claude Code keeps only the first 4096 characters of a server's instructions: the most important rules come first, and
-// a test keeps the whole text under that.
-export const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: the subscriptions ChatGPT (agent "codex"), Kimi ("kimi") and Antigravity ("antigravity", a Google AI plan), and the paid OpenAI API ("openai"), Claude ("claude") and OpenRouter ("openrouter"). Their work uses the app's accounts. A project is a folder one agent works in, plus a memory (brief, plan, progress notes) kept between its sessions.
+// Clients cut a server's instructions: Claude Code at 4096 characters, the Claude desktop app near 2048. So everything
+// an agent needs to hand over one job safely comes before "More:", and tests keep both parts under those sizes.
+export const INSTRUCTIONS = `Subcrew (also called Agent Runner) hands coding work to other AI agents, which saves your own tokens. Subscriptions: Kimi ("kimi"), ChatGPT ("codex"), Antigravity ("antigravity"). Paid per use: OpenAI API ("openai"), Claude ("claude"), OpenRouter ("openrouter"). Their work uses the app's accounts. A project is a folder one agent works in, with a memory.
 
-- Several people may share this app. Please only work on projects the user named or that you created, and ask the user before undo or turning a schedule or keep going on.
-- Start with list_projects. Continue the chat for a follow-up on the same change. For a new task in the same code, send_message with new_chat: true in an existing project. Send each whole job as one message to one agent. Use several agents only for separate repositories or separate jobs, never to split one job to save time or tokens. Use a new project for other code or simultaneous separate jobs.
-- For a repo, use create_project with force_new: false to suggest reuse before cloning. Pass from (project ID or "chat:ID") for the last hand-over. To use the owner's agent and backup, give create_project a level (easy, medium or hard).
-- Before you choose an agent, read status: each agent's credits and each level's suggested_order. Prefer subscriptions; agent "suggested" takes the top subscription (a paid agent only with allow_paid). Details in CLAUDE_CODE.md.
-- Never switch a project to another agent yourself in the middle of a conversation: start a new project, or new_chat in a project made for that agent.
-- send_message gives a project's agent a task or follow-up and waits for its reply. If it is not done within the wait you get a ticket: call wait_for_reply until the status is no longer "working" or "queued".
-- Never send a message again because a call failed, timed out or was cut off (for example "terminated"): it may have arrived. Check with wait_for_reply or get_conversation first.
-- When an agent runs out, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows availability and projects_on_stand_in. A message that answers "waiting_for_agent" starts by itself, so do not send it again.
-- Messages to a busy agent queue in order.
-- send_to_projects sends up to 10 messages in one call (wait_seconds 0 gives tickets at once). Then wait_for_reply with the tickets and wait_for "any", repeating with still_waiting until it is empty, or "all".
+Give it work:
+1. New code or a separate job: give create_project a level (easy, medium or hard) and no agent, unless the user names one: the owner chose the agents. For GitHub add repo and force_new: false; each chat gets its own pull request. Start the name with your app's name. Same code: use its project from list_projects, in the same chat for a follow-up, with new_chat: true for a new task.
+2. send_message: the whole job in one message to one agent. It sees nothing of your conversation: give paths, requirements, exact errors, what "done" means and which tests to run. Never split one job between agents; separate jobs can run at once in separate projects.
+3. Got a ticket? Call wait_for_reply until the status is no longer "working" or "queued".
+4. Check the changes yourself before you call it done. Send corrections in the same chat.
+
+Rules:
+- Never send a message again because a call failed, timed out or was cut off: it may have arrived. Check with wait_for_reply or get_conversation. A message that answers "waiting_for_agent" starts by itself, so do not send it again.
+- Ask the user before using a paid agent or allow_paid, undo, delete_project, and turning a schedule or keep going on.
+- Others share this app: only work on projects the user named or that you created.
+- No passwords, keys or tokens in messages or briefs.
+
+More:
+- Before you choose an agent yourself, read status: each agent's credits and each level's suggested_order. Agent "suggested" takes the top subscription.
+- Never switch a project to another agent yourself in the middle of a conversation: start a new project. When an agent runs out, another may do its projects' new work for a while; the project's own agent takes it back by itself.
+- from (project ID or "chat:ID") passes on the last hand-over. Messages to a busy agent queue in order.
+- send_to_projects sends up to 10 messages in one call. Then wait_for_reply with the tickets, repeating with still_waiting until it is empty.
 - To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle, and give each project that became idle its next job. Pass the previous reply's checked_at as since.
-- Check the work: files, get_conversation (everything the agent said; a reply holds only its final message) and memory. A finished GitHub session's github field gives the pull request or why publishing failed; publish retries.
-- stop interrupts an agent; undo puts a project folder back to how it was before a session. delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true.
-- Sessions have step and time limits (set_limits); paid agents also a budget per session and monthly caps. The app stops sessions that seem stuck or repeat themselves. status with detail: true shows the checks, the spending and the idle projects.
-- Keep going (set_schedule keep_going, off by default): when nothing waits, the agent continues its plan by itself; keep_going_note says why it does not now.
-- agent_links can create (name), list or delete (id) full owner keys. Only make one when the owner asks. Share the one-time link privately with the owner and never put it in a project.
-- activity shows how the agents spent their time, day by day for up to 90 days: sessions, tools, tests, thinking, waits and time out of usage. Its shares overlap.
+- A reply holds only the final message; files, get_conversation and memory show the rest. A GitHub session's github field gives the pull request or why publishing failed; publish retries.
+- stop interrupts an agent; undo puts a project folder back to how it was before a session. delete_project deletes a project: ask the user first unless they asked for it. Its files stay unless delete_files is true.
+- Sessions can have step and time limits (set_limits); paid agents also have budgets. The app stops sessions that seem stuck. status with detail: true shows the checks and the spending.
+- Keep going (set_schedule keep_going, off by default): when nothing waits, the agent continues its plan by itself.
+- agent_links makes, lists or deletes full owner keys. Only make one when the owner asks, and share it only with the owner.
+- activity shows how the agents spent their time, for up to 90 days.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/subcrew`;
 
@@ -868,7 +875,7 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'create_project',
-    'Creates a project from a task level or an agent you choose. Describe what should be built in the brief. The agent reads it at the start of every session and works when asked, or on its schedule if enabled.',
+    'Creates a project. Give a level to use the agent the owner chose for it; give agent only when the user names one. Describe what should be built in the brief. The agent reads it at the start of every session and works when asked, or on its schedule if enabled.',
     {
       name: z.string().min(1).max(80).describe('A short name, for example "Invoice tool"'),
       agent: z
