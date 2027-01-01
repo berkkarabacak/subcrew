@@ -5,7 +5,7 @@
 import { db } from './db.js';
 import { emit } from './events.js';
 import { getSetting } from './settings.js';
-import { AGENTS, effortFor, getProject, monthlyCapReached } from './projects.js';
+import { AGENTS, effortFor, getProject, isSubscription, monthlyCapReached } from './projects.js';
 import { accountsFor, extraAccountHome, isResting, subscriptionStatus } from './accounts.js';
 import { recordAgentEvent } from './agentEvents.js';
 import { getTaskLevels } from './taskLevels.js';
@@ -233,6 +233,7 @@ export function refreshStaleStatuses(now = Date.now()) {
 // ---------- Who takes the work ----------
 
 const doesNoderaWork = db.prepare('SELECT 1 FROM nodera_projects WHERE project_id = ? LIMIT 1');
+const hasOpenTeamJob = db.prepare("SELECT 1 FROM team_jobs WHERE project_id = ? AND state != 'closed' LIMIT 1");
 
 /**
  * Another agent for `project`'s new work: { agent, model, effort }, or null. First its task level's agent and backup
@@ -243,6 +244,7 @@ export function pickStandIn(project, now = Date.now()) {
   const own = project.home_agent || project.agent;
   // Work from Nodera goes to the subscriptions only, until the owner allows more (Settings → Nodera).
   const free = Boolean(project.id && doesNoderaWork.get(project.id)) && !getSetting('nodera_paid_agents');
+  const subscriptionsOnly = Boolean(project.is_master) || Boolean(project.id && hasOpenTeamJob.get(project.id));
   const candidates = [];
   if (LEVELS.includes(project.task_level)) {
     const level = getTaskLevels()[project.task_level];
@@ -253,6 +255,7 @@ export function pickStandIn(project, now = Date.now()) {
   for (const candidate of candidates) {
     if (candidate.agent === own || candidate.agent === project.agent) continue;
     if (free && PAID_AGENTS.includes(candidate.agent)) continue;
+    if (subscriptionsOnly && !isSubscription(candidate.agent)) continue;
     if (!agentCandidateReady(candidate.agent, now)) continue;
     return { agent: candidate.agent, model: candidate.model, effort: effortFor(candidate.agent, candidate.effort) };
   }

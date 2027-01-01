@@ -95,6 +95,27 @@ In the current chat, **Continue** sends “continue” without changing your dra
 
 **Undo** needs a restore point and asks for confirmation. It restores the whole folder to its state before that session, reversing later changes too. Both actions are hidden for guests, in view-only chats and during active work.
 
+## Master
+
+Master is one chat that runs the others. It is off until an owner sets it up. On **Home**, press **Set up Master** under the short explanation. Medium work in **Settings → Task levels** must use a subscription agent (ChatGPT, Kimi or Antigravity). If medium work uses a paid agent, setup refuses and says why. Master gets a new empty app folder and the name **Master**. It has no schedule, no keep going and no GitHub repository, and you cannot turn those on for it. Deleting Master works as for any project. It removes its team records and never deletes the team's projects.
+
+Write to Master in plain words. It gives each separate job to one agent and ends its turn. When an agent answers, fails, stops or gets stuck, Subcrew reports to Master's chat. Each report is one collapsed line that opens the agent's chat. Above the message box you see **2 working · 1 finished** and a **Stop all** button. **Stop all** stops Master and all working team agents after confirmation. Master is visible only to owners and on the desktop app. Members and demo guests cannot see it or write to it, even through the API. Master is also the first choice on Home's project picker, preselected once it exists.
+
+What Master never does:
+
+- It never writes or reads code itself.
+- It never uses a paid agent, a paid stand-in or a paid level backup.
+- It has no tools for deleting, undo, schedules, keep going, settings, accounts, publishing, merging or deploying. It asks you first about deleting, money, paid agents, settings, merging or going live.
+
+Limits and rules:
+
+- **Settings → Runs and limits → Master: jobs at the same time** (default 3, from 1 to 4) caps how many team jobs work or wait at once. This setting travels in backups. Extra jobs wait on a list in Master's memory.
+- Master never starts a job on a busy project, a project with other waiting messages, a picture project, Master itself or a project another account made. Follow-ups go in the job's own chat (`team_message`). `team_read` gives up to 6,000 characters of the last answer plus check, review, changed files and pull request. `team_stop` stops an agent and can close the job. Nothing is deleted.
+- Reports are collected for 20 seconds and sent as one message. A job is reported only after its check command, automatic repair and review are over. Each answer is reported once, also across a restart. Writing to a team agent yourself is still possible while its job is open, and its next answer is reported too. A deleted team project's job closes and is reported as gone.
+- After a failed Master session, held reports are released once more. If that fails too they stay and show under **Needs you**. After you press **Stop**, held reports wait for your next message.
+- After 20 wake-ups by reports without a message from you in between, reports are kept but no longer wake Master. A short line in Master's chat and **Needs you** say so. The count survives a restart. Your next message sets it to 0 and delivers what waited.
+- A Master session woken by reports sends no alert while a team job is still working. When none is working, owners get a normal **finished** chat alert. Master's failures alert as usual. Team agents' own sessions count as **automatic** alerts (off by default).
+
 ## Schedules and restarts
 
 Scheduled sessions continue the current conversation. In **Scheduled tasks**, turn schedules on or off, use **Change schedule** to adjust an interval (for example, from 30 minutes to two hours), or press **Run now**.

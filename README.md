@@ -25,6 +25,7 @@ See who works on what, live, at the top of every page.
 - Start Kimi and ChatGPT chats fresh after a long break when context is large, in the same chat, to save tokens.
 - [Get alerts](docs/using-it.md#alerts) and reply from your phone.
 - [Connect Nodera](docs/nodera.md) and give its work items to your agents.
+- Set up [Master](docs/using-it.md#master), one chat that gives separate jobs to your subscription agents and tells you what came out.
 
 ## Quick start
 

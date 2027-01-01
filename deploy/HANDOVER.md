@@ -71,7 +71,7 @@ Then hand over to the owner (section 6) and send the report (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/subcrew.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.14.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.15.0"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
@@ -257,6 +257,9 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 - Since 1.13.0, [Nodera](../docs/nodera.md) can be connected. Without it nothing changes and nothing is called. The database gains
   `nodera_work`, `nodera_chats`, `nodera_projects`, `chat_queue.conversation_id` and `runs.session_usage_json` automatically, and
   an older version can still open it.
+- Since 1.15.0, an owner can set up Master on Home (off by default): one subscription chat that gives separate jobs to team agents
+  and gets their reports. The database gains `projects.is_master` and `team_jobs` automatically, and an older version can
+  still open them. Master jobs and its wake-up count stay in `app.db`; the job cap under Settings → Runs and limits is in backups.
 - An MCP client whose connection was cut can call `wait_for_reply` again with the same ticket. If a backup restore was
   interrupted, upload that backup again.
 

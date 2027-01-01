@@ -2,6 +2,7 @@ import { claudeDefaultModel } from './anthropicApi.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { db, now, transaction } from './db.js';
 import { SYSTEM_TIMEZONE, getSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR, PROJECTS_DIR, BUILD_TRASH_DIR, isInside, samePath, canonicalPath } from './paths.js';
@@ -89,6 +90,7 @@ function hydrate(row) {
     agent,
     schedule,
     enabled: Boolean(row.enabled),
+    is_master: Boolean(row.is_master),
     keep_going: Boolean(row.keep_going),
     fresh_pending: Boolean(row.fresh_pending),
     // 1: the owner asked for a fresh session; 2: the previous session ended with a problem (see runner.js).
@@ -103,6 +105,22 @@ export function getProject(id) {
 /** In the owner's order (dragged in the sidebar); projects never placed come first, by name. */
 export function listProjects() {
   return db.prepare('SELECT * FROM projects WHERE picture_provider IS NULL ORDER BY position IS NOT NULL, position, name COLLATE NOCASE').all().map(hydrate);
+}
+
+/** The Master project (at most one, enforced by a partial unique index), or null before it is set up. */
+export function masterProject() {
+  const row = db.prepare('SELECT id FROM projects WHERE is_master = 1 LIMIT 1').get();
+  return row ? getProject(row.id) : null;
+}
+
+export function isMasterProject(id) {
+  if (id == null || !Number.isInteger(Number(id))) return false;
+  return Boolean(db.prepare('SELECT is_master FROM projects WHERE id = ?').get(Number(id))?.is_master);
+}
+
+/** Ids of Master projects (one while the database index holds), for hiding them in lists. */
+export function masterProjectIds() {
+  return new Set(db.prepare('SELECT id FROM projects WHERE is_master = 1').all().map((r) => r.id));
 }
 
 /**
@@ -211,6 +229,14 @@ export function createProject(data, { id = null, restoring = false } = {}) {
 }
 
 export function updateProject(id, data) {
+  const isMaster = Boolean(db.prepare('SELECT is_master FROM projects WHERE id = ?').get(Number(id))?.is_master);
+  if (isMaster) {
+    const bad = (message) => { throw Object.assign(new Error(message), { status: 400 }); };
+    if (data.enabled) bad('Master has no schedule, so it cannot be turned on.');
+    if (data.keep_going) bad('Master never keeps going by itself.');
+    if ('schedule' in data && !isDeepStrictEqual(data.schedule, getProject(id)?.schedule)) bad('Master has no schedule.');
+    if ('name' in data && String(data.name).trim() !== 'Master') bad('Master keeps the name Master.');
+  }
   const current = 'effort' in data || 'model' in data || 'agent' in data ? getProject(id) : null;
   // feat/agent-stand-in: while another agent stands in, the owner's model and effort are for the project's own agent.
   const away = Boolean(current?.home_agent);

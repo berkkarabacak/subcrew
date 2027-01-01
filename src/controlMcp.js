@@ -298,7 +298,7 @@ export function newTicket({ kind, projectId, runId = null, queueId = null }) {
 const reuseCandidates = db.prepare(`SELECT p.id, p.name, COALESCE((
     SELECT ended_at FROM runs WHERE project_id = p.id AND status != 'skipped' AND review_of IS NULL ORDER BY id DESC LIMIT 1
   ), p.created_at) AS recent FROM projects p
-  WHERE github_repo = ? COLLATE NOCASE AND agent = ? AND home_agent IS NULL AND picture_provider IS NULL
+  WHERE github_repo = ? COLLATE NOCASE AND agent = ? AND home_agent IS NULL AND picture_provider IS NULL AND COALESCE(is_master, 0) = 0
     AND (? IS NULL OR github_base = ?) AND NOT EXISTS (SELECT 1 FROM chat_queue WHERE project_id = p.id)
   ORDER BY recent DESC, p.id DESC`);
 // Runs of the current agent session (since its last fresh start), so a fresh start in the same chat is not called large.
@@ -308,14 +308,21 @@ const recentSessions = db.prepare(`SELECT turns, input_tokens FROM runs
     AND status NOT IN ('running', 'skipped') AND review_of IS NULL ORDER BY id DESC LIMIT 10`);
 const hasQueue = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? LIMIT 1');
 
-function reuseHint(repo, agent, base) {
+/** The project reuseHint suggests for this repo and agent (recent, not busy, not picture or Master), or null. Shared with team_start. */
+export function findReusableProject(repo, agent, base, accept = null) {
   try {
     const since = new Date(Date.now() - 14 * 86400_000).toISOString();
     for (const p of reuseCandidates.iterate(parseRepo(repo), agent, base || null, base || null)) {
       if (p.recent < since) break;
-      if (!projectFolderBusy(p.id)) return `For this repo, use send_message with project: ${p.id} (${p.name}), new_chat: true.`;
+      if (!projectFolderBusy(p.id) && (!accept || accept(p.id))) return p;
     }
   } catch { /* Optional advice never prevents creation. */ }
+  return null;
+}
+
+function reuseHint(repo, agent, base) {
+  const p = findReusableProject(repo, agent, base);
+  if (p) return `For this repo, use send_message with project: ${p.id} (${p.name}), new_chat: true.`;
 }
 
 function chatHint(p) {
@@ -366,7 +373,7 @@ export async function sendMessageTicket(p, { message, new_chat, from, conversati
   const hint = !new_chat && chatHint(p);
   const r = sendMessage(p.id, text, { newConversation: Boolean(new_chat), conversationId: conversation_id, attribution: helpers.attribution, handover: handoverFrom(from) });
   if (r.status === 'skipped') throw new Error(`The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
-  console.log(`${helpers.attribution?.kind === 'nodera' ? 'Nodera' : 'Claude Code'} sent a message to the project "${p.name}"${r.queued ? ' (it waits in the queue)' : ''}.`);
+  console.log(`${helpers.attribution?.kind === 'nodera' ? 'Nodera' : helpers.attribution?.kind === 'team' ? 'Master' : 'Claude Code'} sent a message to the project "${p.name}"${r.queued ? ' (it waits in the queue)' : ''}.`);
   const ticket = newTicket(r.queued ? { kind: 'message', projectId: p.id, queueId: r.item.id } : { kind: 'message', projectId: p.id, runId: r.runId });
   if (hint && !r.queued && !isLongBreakFreshRun(p.id, r.runId)) ticket.hint = hint;
   return ticket;

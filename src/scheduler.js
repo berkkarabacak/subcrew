@@ -149,7 +149,7 @@ export function refreshSchedule(projectId) {
   jobs.get(projectId)?.stop();
   jobs.delete(projectId);
   const project = getProject(projectId);
-  if (!project?.enabled) return;
+  if (!project?.enabled || project.is_master) return;
   const reason = projectRunBlock(project.agent);
   if (reason) {
     console.error(`Scheduled run for project ${projectId} failed to start:`, reason);

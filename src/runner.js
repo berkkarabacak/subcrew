@@ -13,7 +13,7 @@ import { prepareGitHubRun, saveToGitHub } from './github.js';
 import { finalMessage } from './replies.js';
 import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, monthlyCapReached, currentMonthKey, AGENTS, isSubscription, projectRunBlock } from './projects.js';
 import { ensureStandardEntries, getEntry, memoryStore, parsePlan } from './memory.js';
-import { buildPrompt, buildChatPrompt, chatTurnPrompt, progressFollowUp, sessionStamp, repositorySnapshot, standingRules, checkRule } from './prompt.js';
+import { buildPrompt, buildChatPrompt, chatTurnPrompt, progressFollowUp, sessionStamp, repositorySnapshot, standingRules, checkRule, MASTER_RULES } from './prompt.js';
 import { runProjectCheck } from './projectChecks.js';
 import { createRestorePoint, fingerprintFolder, diffFingerprints, diffRestorePoint, restoreFolder } from './restorePoints.js';
 import { createReviewPrompt } from './reviewInput.js';
@@ -660,6 +660,9 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   const reason = projectRunBlock(project.agent);
   if (reason) throw new Error(reason);
   const by = attributionFields(attribution === undefined ? defaultAttribution(trigger) : attribution);
+  if (project.is_master && (trigger === 'schedule' || trigger === 'continue')) {
+    return recordSkipped(project, trigger, 'skipped: Master has no schedule and never keeps going', by);
+  }
 
   const refuseContinue = () => {
     throw Object.assign(new Error('Cannot continue this chat now. Check the queue and the latest session, then send a message.'), { status: 409 });
@@ -713,6 +716,9 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
         : `${AGENTS[project.agent].label} took this project's work back from ${AGENTS[last].label}.`;
       agentChanged = { from: last, to: project.agent, note };
     }
+  }
+  if (project.is_master && !isSubscription(project.agent)) {
+    return recordSkipped(project, trigger, 'skipped: Master only runs on a subscription agent', by);
   }
   const held = agentAvailability(project.agent);
   if (held.reason === 'credit') {
@@ -1176,8 +1182,8 @@ async function executeRun(project, runId, ctx, initialLog) {
       let prompt = resumeId && restartTurn() ? restartPrompt
         : resumeId && chat ? githubNote + (ctx.handover ?? '') + (ctx.checkAttempt ? ctx.message : chatTurnPrompt(fresh, ctx.message)) : freshPrompt;
       // Kimi has no separate system channel on resume. The owner may have changed the command.
-      if (project.agent === 'kimi' && resumeId && chat && project.check_command) {
-        prompt = checkRule(project) + '\n\n' + prompt;
+      if (project.agent === 'kimi' && resumeId && chat && (project.check_command || project.is_master)) {
+        prompt = (project.check_command ? checkRule(project) + '\n\n' : '') + (project.is_master ? MASTER_RULES + '\n\n' : '') + prompt;
       }
       log('prompt', prompt);
       steps.agentStart(); // feat/activity-log

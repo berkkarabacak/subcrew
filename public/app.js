@@ -26,6 +26,7 @@ import { settingsPageHtml, updateSpending, wireSettingsPage } from './js/setting
 import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 import { projectLists as groupProjects, projectIndicator } from './js/sidebar.js';
+import { masterSidebarHtml } from './js/team.js';
 // feat/idle-projects: the "Keep going" toggle in the Setup tab.
 import { keepGoingFieldHtml, syncKeepGoingField } from './js/idle.js';
 import { searchDialog } from './js/searchDialog.js';
@@ -145,6 +146,7 @@ async function refreshState() {
   state.guest = Boolean(s.guest);
   document.body.classList.toggle('guest-mode', state.guest);
   state.me = s.me ?? null;
+  state.team = s.team ?? null;
   // Unsent messages kept in this browser are only for the person signed in (js/drafts.js): anyone else's go now, and
   // someone else signed in since this page opened starts it again.
   if (state.serverMode && !seeDraftsOwner(draftsOwner(state))) return;
@@ -359,7 +361,7 @@ const inShutFolder = (p) => sidebar.collapsedFolders.has(listOf(p));
 
 /** The projects of each list in the sidebar, in its order: folder -> projects, the folders in theirs, then 0 (in none). */
 function projectLists() {
-  return groupProjects(state.projects, state.folders, { sortRecents: !sidebarPreferences.has('manualRecents') });
+  return groupProjects(state.projects.filter((p) => !p.is_master), state.folders, { sortRecents: !sidebarPreferences.has('manualRecents') });
 }
 /** Every project's number, in the sidebar's order: the order the app keeps (a folder shows its projects in it too). */
 const allInOrder = (lists) => [...lists.values()].flat().map((p) => p.id);
@@ -404,7 +406,7 @@ const sorting = makeSortable($('#side-projects'), sortableFor, { onIdle: () => s
 
 /** What a pressed or focused element in the sidebar may be dragged as: a folder, a project, or a chat within its group. */
 function sortableFor(el) {
-  if (sidebar.selection || el.closest?.('.side-menu-btn, .side-pr, .side-toggle')) return null;
+  if (sidebar.selection || el.closest?.('.side-menu-btn, .side-pr, .side-toggle, .side-master')) return null;
   const chat = el.closest?.('.side-chat-row[data-chat]');
   if (chat) {
     const group = chat.closest('.side-project');
@@ -1138,7 +1140,10 @@ function renderSidebar() {
   const r = state.route ?? {};
   const box = $('#side-projects');
   const focused = box.contains(document.activeElement) ? focusTarget(document.activeElement) : null;
-  box.innerHTML = `${state.folders.map((f) => folderHtml(f, lists.get(f.id), r)).join('')}
+  const master = state.projects.find((p) => p.is_master);
+  const masterDot = master ? indicatorHtml(projectIndicator(master, agentsCache[master.agent], state.settings, state.agentsAvailability)) : '';
+  box.innerHTML = `${masterSidebarHtml(master, { current: Boolean(master && r.name === 'project' && r.id === master.id), dot: masterDot })}
+    ${state.folders.map((f) => folderHtml(f, lists.get(f.id), r)).join('')}
     ${folderHtml({ id: 0, name: 'Recents' }, lists.get(0), r)}`;
   // Keyboard focus stays on the same folder, project or chat when the sidebar is drawn anew (new data, or a move).
   if (focused) $(focused, box)?.focus({ preventScroll: true });
@@ -1215,7 +1220,8 @@ function renderSelectionBar() {
     return;
   }
   const count = s.ids.size;
-  const everyChat = s.kind === 'chats' && count > 0 && state.projects.every((p) => sidebar.conversations.get(p.id)?.every((c) => s.ids.has(selectionKey('chats', p.id, c.id))));
+  const selectableProjects = state.projects.filter((p) => !p.is_master);
+  const everyChat = s.kind === 'chats' && count > 0 && selectableProjects.every((p) => sidebar.conversations.get(p.id)?.every((c) => s.ids.has(selectionKey('chats', p.id, c.id))));
   bar.innerHTML = `
     <div class="side-selection-count" role="status">${count} ${count === 1 ? s.kind.slice(0, -1) : s.kind} selected</div>
     <div class="side-selection-actions">
@@ -1225,7 +1231,7 @@ function renderSelectionBar() {
       <button type="button" class="small" data-selection-action="cancel">Cancel</button>
     </div>`;
   $('[data-selection-action="move"]', bar)?.addEventListener('click', (e) => selectionMoveMenu(e.currentTarget));
-  $('[data-selection-action="all"]', bar)?.addEventListener('click', () => selectChatsOf(state.projects));
+  $('[data-selection-action="all"]', bar)?.addEventListener('click', () => selectChatsOf(state.projects.filter((p) => !p.is_master)));
   $('[data-selection-action="delete"]', bar).addEventListener('click', () => s.kind === 'chats' ? deleteChats(selectedChats()) : deleteSelectedProjects());
   $('[data-selection-action="cancel"]', bar).addEventListener('click', () => cancelSelection(true));
   if (focused) $(`[data-selection-action="${focused}"]`, bar)?.focus({ preventScroll: true });
@@ -1343,7 +1349,7 @@ $('#side-projects').addEventListener('click', (e) => {
     return;
   }
   const project = e.target.closest('.side-project-name');
-  if (project?.hash === location.hash) {
+  if (choice && project?.hash === location.hash) {
     e.preventDefault();
     toggleProjectChats(choice.item.id);
   }
@@ -1477,7 +1483,7 @@ async function router() {
 
 let home = null;
 async function renderHome() {
-  home ??= mountHome(view, { loadAgents, onDelete: (chats) => deleteChats(chats) });
+  home ??= mountHome(view, { loadAgents, onDelete: (chats) => deleteChats(chats), onMasterCreated: async () => { await refreshState(); await refreshSidebar(); } });
   return home.refresh();
 }
 function closeHome() {
@@ -2180,10 +2186,12 @@ async function renderSetupTab(el) {
       <p class="muted small">Leave a limit empty to use the default from Settings; 0 means no limit.${subscription && !p.run_blocked_reason ? ` ${agentLabel(own)} runs use your subscription, so there is no dollar budget per run. Changing the model or thinking level starts a fresh ${agentLabel(own)} session on the next run.` : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
 
       <h2>Schedule</h2>
-      <label class="inline-choice"><input type="checkbox" name="enabled"${p.run_blocked_reason ? ' disabled' : p.enabled ? ' checked' : ''}/> Run on a schedule</label>
+      ${p.is_master ? '<p class="muted">Master has no schedule and never keeps going.</p><div hidden aria-hidden="true">' : ''}
+      <label class="inline-choice"><input type="checkbox" name="enabled"${p.run_blocked_reason || p.is_master ? ' disabled' : p.enabled ? ' checked' : ''}/> Run on a schedule</label>
       ${scheduleEditorHtml(p.schedule, p.timezone)}
 
-      ${keepGoingFieldHtml(p, s, { disabled: Boolean(p.run_blocked_reason) })}
+      ${keepGoingFieldHtml(p, s, { disabled: Boolean(p.run_blocked_reason || p.is_master) })}
+      ${p.is_master ? '</div>' : ''}
 
       <div class="row" style="margin-top:18px"><button class="primary" type="submit">Save</button></div>
     </form>
@@ -2302,9 +2310,10 @@ async function renderUsagePage() {
 
 async function renderSchedules() {
   const stale = routeGuard();
-  const projects = await api('GET', '/api/projects');
+  const all = await api('GET', '/api/projects');
   if (stale()) return;
-  state.projects = projects;
+  state.projects = all;
+  const projects = all.filter((p) => !p.is_master);
   const anyOn = projects.some((p) => p.enabled);
   view.innerHTML = `
     <div class="page-head">
@@ -3033,7 +3042,7 @@ function onServerEvent(ev) {
     // feat/agent-credits: a finished session changes what its agent has left.
     if (ev.data.status !== 'running') creditsAt = 0;
     refreshCurrent();
-  } else if (['projects-changed', 'budget-paused', 'chat-queued', 'project-idle'].includes(ev.type)) {
+  } else if (['projects-changed', 'budget-paused', 'chat-queued', 'project-idle', 'team-changed'].includes(ev.type)) {
     // feat/idle-projects: 'project-idle': a project has nothing left to do (the sidebar shows it).
     if (ev.type === 'chat-queued') whenChatReady(chatOnQueue, ev.data);
     refreshCurrent();

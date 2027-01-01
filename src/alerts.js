@@ -32,7 +32,8 @@ export function subscribers() {
 }
 
 const readRun = db.prepare(`SELECT r.id, r.project_id, r.conversation_id, r.trigger, r.started_by_kind, r.started_by_id,
-  r.agent, r.status, r.end_reason, r.check_queue_id, r.review_queue_id, r.review_of, p.name FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?`);
+  r.agent, r.status, r.end_reason, r.check_queue_id, r.review_queue_id, r.review_of, p.name, p.is_master FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?`);
+const anyWorkingTeamJob = db.prepare("SELECT 1 FROM team_jobs WHERE state = 'working' LIMIT 1");
 const agentReason = run => ['auth', 'credit', 'refused', 'usage_limit'].includes(run.end_reason);
 function wants(person, kind, run) {
   if (kind === 'disk') return Boolean(person.owner && person.options.disk);
@@ -64,6 +65,13 @@ function enqueue(event, kind, { run = null, agent = null } = {}) {
 export function queueRun(id) {
   const run = readRun.get(id);
   if (!run || run.check_queue_id || run.review_queue_id || run.review_of != null || !['failed', 'limit_reached', 'success'].includes(run.status)) return;
+  // A Master session woken by team reports is quiet while team jobs still work; once none do, it is a finished chat for owners.
+  if (run.status === 'success' && run.is_master && run.started_by_kind === 'team') {
+    if (anyWorkingTeamJob.get()) return;
+    enqueue('run-' + id, 'finished', { run, agent: null });
+    return;
+  }
+  // Sessions kind 'team' on team agents are not 'chat' here, so they count as 'automatic' (off by default).
   const chat = run.trigger === 'chat' && ['web', 'computer'].includes(run.started_by_kind);
   enqueue('run-' + id, run.status === 'success' ? (chat ? 'finished' : 'automatic') : 'failed',
     { run, agent: agentReason(run) ? run.agent : null });

@@ -208,6 +208,7 @@ const PATHS = {
   'pull-request': '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M11 5h3a4 4 0 0 1 4 4v8m-4-15-3 3 3 3"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2m0 3h.01"/>',
   'sign-out': '<path d="M10 4H5v16h5m5-12 4 4-4 4m4-4H9"/>',
+  master: '<path d="m2 5 4 4 6-6 6 6 4-4-2 13H4L2 5z"/><path d="M4 21h16"/>',
 };
 
 export const icon = (name, size = 16) =>

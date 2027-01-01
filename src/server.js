@@ -17,6 +17,7 @@ import { mountSignInPages } from './signinPages.js';
 import { mountSignInSettings } from './signinSettings.js';
 import { mountNoderaSettings } from './noderaSettings.js';
 import { startNodera, stopNodera } from './nodera.js';
+import { startTeam, stopTeam, setupMaster, teamStopAll, teamSummary } from './team.js';
 import { mountSignInProviders } from './signinProviders.js';
 import { mountOAuth } from './oauth.js';
 import { revokeAllOAuthGrants } from './oauthStore.js';
@@ -32,7 +33,7 @@ import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from '.
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
-import { checkCommand, listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
+import { checkCommand, listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock, masterProjectIds, isMasterProject } from './projects.js';
 import { reviewPaths, DEFAULT_REVIEW_PATHS } from './reviewPolicy.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
@@ -48,7 +49,7 @@ import { checkOpenAiKey, OPENAI_NO_KEY } from './openaiApi.js';
 // feat/agent-stand-in: which agent takes a project's work while its own is out of usage or credit.
 import { availabilityFacts, planWithReadyAgent, turnAgentBackOn, runAvailabilityTick, startAvailabilityWatcher, standInText, STAND_IN_AGENTS } from './availability.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
-import { mountControlMcp } from './controlMcp.js';
+import { mountControlMcp, messageState, sendMessageTicket, newTicket, findReusableProject } from './controlMcp.js';
 import { pictureSettingsChanged, startPictures, shutdownPictures } from './pictureQueue.js';
 import { mountPublicApi } from './publicApi.js';
 import { loadCredits } from './credits.js';
@@ -60,7 +61,7 @@ import {
 } from './memory.js';
 import {
   startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, drainQueues, freshSessionReason,
-  sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, MAX_MESSAGE_LENGTH,
+  sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, MAX_MESSAGE_LENGTH, HELD_FAILED, HELD_STOPPED,
 } from './runner.js';
 // feat/agent-stand-in: the availability watcher lets messages go that waited for an agent, and gives idle projects
 // back to their own agent.
@@ -203,6 +204,58 @@ function requireProject(id) {
   if (!project) throw httpError(404, 'Project not found');
   return project;
 }
+
+/** Master is visible only to owners, to owner tokens/grants, and on the desktop app (never Members or guests). */
+function maySeeMaster(req) {
+  if (req.accessToken || req.oauthGrant) return true;
+  const session = req.session ?? sessionOf(req);
+  return !['member', 'guest'].includes(session?.role);
+}
+
+/** Filters rows carrying project_id out of an aggregate response for someone who may not see Master. */
+function withoutMasterRows(value, masterIds) {
+  if (!masterIds.size) return value;
+  if (Array.isArray(value)) {
+    return value.filter((item) => !(item && typeof item === 'object' && item.project_id != null && masterIds.has(Math.abs(Number(item.project_id)))))
+      .map((item) => withoutMasterRows(item, masterIds));
+  }
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutMasterRows(item, masterIds)]));
+}
+
+// Mounted after mountAuth and before every project, run, preview, public API and voice route.
+app.use((req, res, next) => {
+  if (maySeeMaster(req)) return next();
+  const p = String(req.path || '').replace(/\/+$/, '');
+  const masterIds = masterProjectIds();
+  if (!masterIds.size) return next();
+  if (/^\/api\/team(?:\/|$)/i.test(p)) return res.status(403).json({ error: 'Master is only for owners.', owner_only: true });
+  const projectSeg = /^\/(?:api\/(?:v1\/)?projects|api\/order\/projects|preview)\/([^/]+)/i.exec(p)?.[1];
+  if (projectSeg && /^\d+$/.test(projectSeg) && masterIds.has(Number(projectSeg))) {
+    return res.status(404).json({ error: 'Project not found' });
+  }
+  const runSeg = /^\/api\/(?:v1\/)?runs\/([^/]+)/i.exec(p)?.[1];
+  if (runSeg && /^\d+$/.test(runSeg)) {
+    const run = db.prepare('SELECT project_id FROM runs WHERE id = ?').get(Number(runSeg));
+    if (run && masterIds.has(Number(run.project_id))) return res.status(404).json({ error: 'Run not found' });
+  }
+  if (/^\/api\/order\/projects$/i.test(p)) {
+    const body = req.body ?? {};
+    const ids = [
+      ...(Array.isArray(body.ids) ? body.ids : []),
+      ...(Array.isArray(body.moves) ? body.moves.map((m) => m?.project) : []),
+      body.move?.project,
+    ];
+    if (ids.some((id) => id != null && masterIds.has(Number(id)))) return res.status(404).json({ error: 'Project not found' });
+  }
+  if (Array.isArray(req.body?.chats) && /^\/api\/conversations\/(?:delete|restore)$/i.test(p)) {
+    req.body.chats = req.body.chats.filter((c) => !masterIds.has(Number(c?.project_id)));
+  }
+  if (req.query?.project_id != null && masterIds.has(Number(req.query.project_id))) {
+    return res.status(404).json({ error: 'Project not found' });
+  }
+  next();
+});
 
 function requireConversation(projectId, conversationId) {
   const conversation = getConversation(projectId, conversationId);
@@ -409,8 +462,10 @@ app.get('/api/ping', (req, res) =>
 const uiSettings = () => ({ ...publicSettings(), start_with_windows: getSetting('start_with_windows') && startWithWindowsHere() });
 
 app.get('/api/state', wrap((req) => {
-  const projects = listProjects();
+  const allowMaster = maySeeMaster(req);
+  const projects = listProjects().filter((p) => allowMaster || !p.is_master);
   return {
+    team: allowMaster ? teamSummary() : null,
     settings: uiSettings(),
     budget_paused: budgetPaused(),
     month_cost: monthCost(),
@@ -756,24 +811,58 @@ app.post('/api/schedule/preview', wrap((req) => {
 
 // ---------- Projects ----------
 
-app.get('/api/search', wrap((req) => searchAll(req.query.q)));
+app.get('/api/search', wrap((req) => {
+  const found = searchAll(req.query.q);
+  if (maySeeMaster(req)) return found;
+  const masterIds = masterProjectIds();
+  return {
+    projects: found.projects.filter((p) => !masterIds.has(Number(p.id))),
+    chats: found.chats.filter((c) => !masterIds.has(Number(c.project_id))),
+    messages: found.messages.filter((m) => !masterIds.has(Number(m.project_id))),
+  };
+}));
 
-app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'today'))));
+app.get('/api/usage', wrap((req) => {
+  const report = usageReport(String(req.query.period || 'today'));
+  return maySeeMaster(req) ? report : withoutMasterRows(report, masterProjectIds());
+}));
 // feat/activity-log: the activity report for the app's own pages, with step labels.
 // ?days=14 (1-90): the Usage page's "Day by day" covers that many days, whatever the period.
-app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query, { history: true }), labels: 'owner', availabilityNow: availabilityFacts() })));
+app.get('/api/activity', wrap((req) => {
+  const report = activityReport({ ...activityQuery(req.query, { history: true }), labels: 'owner', availabilityNow: availabilityFacts() });
+  return maySeeMaster(req) ? report : withoutMasterRows(report, masterProjectIds());
+}));
 
 app.get('/api/projects', wrap((req) => {
   const home = req.query.home === '1' && (!SERVER_MODE || req.session?.role === 'owner');
-  const projects = listProjects().map(p => projectSummary(p, { home }));
+  const allowMaster = maySeeMaster(req);
+  const projects = listProjects().filter((p) => allowMaster || !p.is_master).map(p => projectSummary(p, { home }));
   if (req.query.live === '1') {
     for (const p of projects) if (p.active_run_id) p.live = liveSession(p);
   }
   return projects;
 }));
 
+// ---------- Master team (src/team.js): owner-only routes, also in memberLimits.js and auth.js GUEST_HIDDEN ----------
+
+app.post('/api/team/setup', wrap(async (req) => {
+  if (!maySeeMaster(req)) throw httpError(403, 'Only the owner can set up Master.');
+  const created = await setupMaster({ createProjectFromBody, attribution: requestAttribution(req) });
+  return projectSummary(created);
+}));
+
+app.get('/api/team/status', wrap(async (req) => {
+  if (!maySeeMaster(req)) throw httpError(403, 'Master is only for owners.');
+  return teamSummary();
+}));
+
+app.post('/api/team/stop-all', wrap(async (req) => {
+  if (!maySeeMaster(req)) throw httpError(403, 'Only the owner can stop Master’s team.');
+  return teamStopAll();
+}));
+
 // feat/idle-projects: the projects that worked lately (or keep going) and have nothing to do now, for the Usage page.
-app.get('/api/idle-projects', wrap(() => idleProjects(listProjects()).map((f) => {
+app.get('/api/idle-projects', wrap((req) => idleProjects(listProjects().filter((p) => maySeeMaster(req) || !p.is_master)).map((f) => {
   const p = getProject(f.id);
   return { ...f, agent: p.agent, home_agent: p.home_agent ?? null, keep_going_note: p.keep_going_note ?? null, run_blocked_reason: projectRunBlock(p.agent) ?? null };
 })));
@@ -897,6 +986,13 @@ app.get('/api/projects/:id', wrap(async (req) => {
 /** Changes a project's settings (its Setup tab, or Claude Code). Returns its summary. */
 async function updateProjectFromBody(current, input, { allowAgentChange = false } = {}) {
   const body = { ...input };
+  if (current.is_master) {
+    if (body.enabled) throw httpError(400, 'Master has no schedule and cannot be turned on.');
+    if (body.keep_going) throw httpError(400, 'Master never keeps going by itself.');
+    if (body.repo || body.github_repo) throw httpError(400, 'Master has no GitHub repository.');
+    if ('agent' in body && body.agent && !isSubscription(body.agent)) throw httpError(400, 'Master only runs on a subscription agent.');
+    if ('name' in body && body.name != null) body.name = 'Master';
+  }
   checkCommand(body.check_command);
   reviewPaths(body.review_paths);
   const changingAgent = allowAgentChange && 'agent' in body && body.agent !== current.agent;
@@ -1195,11 +1291,17 @@ app.get('/api/projects/:id/conversations', wrap((req) => {
 /** The chats of several projects at once (?projects=3,7): the sidebar shows them all, and one request each was slow. */
 app.get('/api/sidebar-conversations', wrap((req) => {
   const wanted = new Set(String(req.query.projects ?? '').split(',').map(Number).filter((id) => Number.isInteger(id) && id > 0));
-  return Object.fromEntries(listProjects().filter((p) => wanted.has(p.id)).map((p) => [p.id, listConversations(p.id, activeConversationId(p.id))]));
+  const allowMaster = maySeeMaster(req);
+  return Object.fromEntries(listProjects().filter((p) => wanted.has(p.id) && (allowMaster || !p.is_master)).map((p) => [p.id, listConversations(p.id, activeConversationId(p.id))]));
 }));
 
 /** The chats of all projects, the last active one first: the list on the start page (public/js/chatList.js). */
-app.get('/api/chats', wrap(() => ({ chats: allConversations(activeConversationId) })));
+app.get('/api/chats', wrap((req) => {
+  const chats = allConversations(activeConversationId);
+  if (maySeeMaster(req)) return { chats };
+  const masterIds = masterProjectIds();
+  return { chats: chats.filter((c) => !masterIds.has(Number(c.project_id))) };
+}));
 
 /** A title of the owner's own (empty: automatic again), and whether the chat is pinned. */
 app.put('/api/projects/:id/conversations/:cid', wrap((req) => {
@@ -1302,6 +1404,7 @@ app.post('/api/projects/:id/stop', wrap((req) => {
 app.post('/api/projects/:id/enabled', wrap((req) => {
   const p = requireProject(req.params.id);
   const enabled = Boolean(req.body?.enabled);
+  if (enabled && p.is_master) throw httpError(400, 'Master has no schedule and cannot be turned on.');
   if (enabled) checkProjectCanRun(p);
   const updated = updateProject(p.id, { enabled });
   refreshSchedule(p.id);
@@ -1733,6 +1836,7 @@ async function shutdown(code = 0) {
   console.log('Shutting down: stopping active runs…');
   const grace = Number(process.env.RUNNER_SHUTDOWN_GRACE_MS);
   stopNodera();
+  stopTeam();
   await Promise.all([shutdownPictures(), stopAllRuns(Number.isFinite(grace) && grace > 0 ? grace : undefined), stopLogins()]);
   try {
     const info = JSON.parse(fs.readFileSync(RUNTIME_INFO, 'utf8'));
@@ -1840,6 +1944,13 @@ startAvailabilityWatcher({ releaseWaiting: (projectId) => !activeRunId(projectId
 startKeepGoing();
 // Work from Nodera, when one is connected (Settings → Nodera). After the recovery above, so that it finds its messages.
 startNodera({ ensureAgentReady, runRow, createProjectFromBody });
+// Master (src/team.js): after recovery, with the server helpers and the runner/controlMcp functions it calls.
+startTeam({
+  ensureAgentReady, runRow, createProjectFromBody, projectSummary, updateProjectFromBody, deleteProjectFromApp,
+  sendMessage, activeRunId, activeConversationId, projectFolderBusy, queuedMessages, removeQueued, releaseQueued, stopRun,
+  MAX_MESSAGE_LENGTH, HELD_FAILED, HELD_STOPPED,
+  messageState, sendMessageTicket, newTicket, findReusableProject,
+});
 const dailyBackup = () => {
   try {
     backupDatabaseIfDue();

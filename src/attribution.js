@@ -2,8 +2,9 @@
 // display names change; a future vendor account can be added beside it without changing these names.
 export const COMPUTER_ATTRIBUTION = Object.freeze({ kind: 'computer', name: 'This computer', id: null });
 export const SCHEDULE_ATTRIBUTION = Object.freeze({ kind: 'schedule', name: 'Schedule', id: null });
+export const TEAM_ATTRIBUTION = Object.freeze({ kind: 'team', name: 'Team', id: null });
 
-const KINDS = new Set(['web', 'mcp', 'nodera', 'schedule', 'computer']);
+const KINDS = new Set(['web', 'mcp', 'nodera', 'schedule', 'computer', 'team']);
 
 /** A short browser and operating-system name, without keeping a full user agent on every run. */
 export function browserLabel(userAgent) {
