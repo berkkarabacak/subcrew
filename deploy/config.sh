@@ -4,7 +4,7 @@
 # the first install. A value given as an environment variable wins, and deploy/run.sh saves it.
 
 CONFIG_FILE="${CONFIG_FILE:-/etc/agent-runner/run.env}"
-CONFIG_KEYS=(DOMAIN PUBLIC_URL PORT DATA CPUS MEMORY TZ_NAME NETWORK SKIP_AGENT_CHECK)
+CONFIG_KEYS=(DOMAIN PUBLIC_URL PORT DATA CPUS MEMORY TZ_NAME NETWORK HOST_ALIASES SKIP_AGENT_CHECK)
 
 # Reads the saved settings without running the file: only KEY=VALUE lines with known keys count.
 load_config() {
@@ -32,6 +32,18 @@ save_config() {
   } >"$CONFIG_FILE.tmp"
   chmod 600 "$CONFIG_FILE.tmp"
   mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
+}
+
+# Turns HOST_ALIASES (host names with spaces between them) into Docker options in the array host_alias_options.
+# Fails when something in it is not a host name.
+read_host_aliases() {
+  local part='[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?' name
+  local host="$part(\\.$part)+"
+  local list="^$host( +$host)*$"
+  host_alias_options=()
+  [ -n "${HOST_ALIASES:-}" ] || return 0
+  [[ "$HOST_ALIASES" =~ $list ]] || return 1
+  for name in $HOST_ALIASES; do host_alias_options+=(--add-host "$name:host-gateway"); done
 }
 
 # The address people open: PUBLIC_URL, or https://DOMAIN.

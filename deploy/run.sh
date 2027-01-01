@@ -12,6 +12,8 @@
 #   CPUS, MEMORY  the container's limits (default 1 CPU and 1536m)
 #   TZ_NAME       the time zone of the app's log (default Europe/Istanbul)
 #   NETWORK       also join this Docker network, for a web server that runs in Docker (it reaches agent-runner:4280)
+#   HOST_ALIASES  websites on this same server that the app must reach, when the server cannot open its own public
+#                 address: their host names with spaces between them. The app then reaches them through the Docker host
 # For this run only: SKIP_DEPLOY_PREFLIGHT=1 skips the test container.
 set -euo pipefail
 
@@ -60,6 +62,7 @@ fi
 if [ -n "$NETWORK" ]; then
   docker network inspect "$NETWORK" >/dev/null 2>&1 || fail "There is no Docker network \"$NETWORK\" (see: docker network ls)."
 fi
+read_host_aliases || fail "HOST_ALIASES must be host names such as docs.example.com, with spaces between them."
 APP_URL="$(app_url)"
 save_config
 
@@ -89,7 +92,8 @@ else
 fi
 
 options=("${limits[@]}" --security-opt no-new-privileges --cap-drop ALL
-  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3)
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3
+  "${host_alias_options[@]}")
 if [ -n "$NETWORK" ]; then options+=(--network "$NETWORK"); fi
 
 # Test the same port publishing and network as the app, without mounting its data.

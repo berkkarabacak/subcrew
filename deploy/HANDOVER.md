@@ -639,6 +639,7 @@ the saved one.
 | `CPUS`, `MEMORY` | `1`, `1536m` | The container's limits. On a server of its own, raise them, for example `CPUS=2 MEMORY=3g`. |
 | `TZ_NAME` | `Europe/Istanbul` | The time zone of the log. Schedules use each project's own time zone. |
 | `NETWORK` | none | Also join this Docker network (section 5c). |
+| `HOST_ALIASES` | none | Host names of websites on this same server, with spaces between them, such as `docs.example.com`. Use it when the app times out on them because the server cannot open its own public address. To remove it, delete its line from `/etc/agent-runner/run.env` and run `deploy/run.sh`. |
 
 - `deploy/https.sh`: `EMAIL` (optional, for expiry notices); `TLS=internal` gives a self-signed test certificate, for
   tests only.
