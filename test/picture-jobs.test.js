@@ -13,7 +13,7 @@ import { removeFolder } from './fixtures/remove-folder.mjs';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'picture-test-'));
 const worker = fileURLToPath(new URL('./fixtures/fake-picture-worker.mjs', import.meta.url));
 Object.assign(process.env, {
-  RUNNER_SERVER: '0', RUNNER_DATA_DIR: tmp, RUNNER_PROJECTS_DIR: path.join(tmp, 'projects'),
+  RUNNER_SERVER: '0', RUNNER_DATA_DIR: tmp, FAKE_PICTURE_DATA: tmp, RUNNER_PROJECTS_DIR: path.join(tmp, 'projects'),
   RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, worker]), RUNNER_CODEX_HOME: path.join(tmp, 'codex'),
   RUNNER_ANTIGRAVITY_HOME: path.join(tmp, 'antigravity'), RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, worker]),
 });

@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { DATA_DIR, TMP_DIR } from '../paths.js';
+import { withoutAppSettings } from './agentEnv.js';
 import { SERVER_MODE } from '../serverMode.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import { killTree } from './processes.js';
@@ -39,7 +40,7 @@ export function antigravityCommand() {
 }
 
 export function antigravityEnv() {
-  const env = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
+  const env = { ...withoutAppSettings(), AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
   for (const key of Object.keys(env)) {
     if (/^(?:DISPLAY$|WAYLAND_DISPLAY$|SSH_CONNECTION$|SSH_CLIENT$|SSH_TTY$|GEMINI_API_KEY$|GOOGLE_|AGY_ACP_)/i.test(key)) delete env[key];
   }

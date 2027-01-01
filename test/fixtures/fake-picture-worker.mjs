@@ -6,7 +6,7 @@ import readline from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const emit = message => console.log(JSON.stringify(message));
-const home = process.env.RUNNER_DATA_DIR;
+const home = process.env.FAKE_PICTURE_DATA;
 const args = process.argv.slice(2);
 if (args.includes('acp')) {
   let promptId;
