@@ -71,7 +71,7 @@ Then hand over to the owner (section 6) and send the report (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/subcrew.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.12.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.12.1"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example

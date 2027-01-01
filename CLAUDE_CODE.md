@@ -1,6 +1,6 @@
 ---
 name: agent-runner
-description: Use ChatGPT (Codex), Kimi, Antigravity, Claude, OpenRouter or OpenAI API through the agent-runner MCP tools. Set up the connection, delegate work, send messages, wait for replies, and check or undo changes.
+description: Subcrew (Agent Runner). Use ChatGPT (Codex), Kimi, Antigravity, Claude, OpenRouter or OpenAI API through the agent-runner MCP tools. Set up the connection, delegate work, send messages, wait for replies, and check or undo changes.
 ---
 
 # Claude Agent Runner: a guide for Claude Code
