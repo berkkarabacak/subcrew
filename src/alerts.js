@@ -11,7 +11,7 @@ import { redact } from './redact.js';
 import { AGENTS } from '../public/js/agents.js';
 
 export const defaults = {
-  email: false, finished: true, automatic: false, failed: true, agent: true, release: true, update: true,
+  email: false, finished: true, automatic: false, failed: true, agent: true, release: true, update: true, disk: true,
 };
 
 export function recipient(id) {
@@ -35,6 +35,7 @@ const readRun = db.prepare(`SELECT r.id, r.project_id, r.conversation_id, r.trig
   r.agent, r.status, r.end_reason, r.check_queue_id, r.review_queue_id, r.review_of, p.name FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?`);
 const agentReason = run => ['auth', 'credit', 'refused', 'usage_limit'].includes(run.end_reason);
 function wants(person, kind, run) {
+  if (kind === 'disk') return Boolean(person.owner && person.options.disk);
   if (!person.owner && !(run?.started_by_kind === 'web' && run.started_by_id === 'user:' + person.id)) return false;
   return person.options[kind] || (kind === 'failed' && person.options.agent && agentReason(run));
 }
@@ -89,6 +90,25 @@ export function noteOutage(agent, reason) {
   });
 }
 
+// Disk space reuses alert_outages under its own key, kept apart from agent rows and agent fields in alert_queue.
+// Without an Owner listening, low space is left unrecorded so someone turning alerts on later still hears about it.
+export function noteDiskOutage(low) {
+  const previous = db.prepare('SELECT reason FROM alert_outages WHERE agent = ?').get('disk');
+  if (low) {
+    if (previous || !subscribers().some(p => wants(p, 'disk', null))) return;
+    transaction(() => {
+      db.prepare('INSERT OR REPLACE INTO alert_outages VALUES (?, ?)').run('disk', 'low');
+      enqueue('disk-' + randomUUID(), 'disk');
+    });
+    return;
+  }
+  if (!previous) return;
+  transaction(() => {
+    db.prepare("DELETE FROM alert_queue WHERE kind = 'disk' AND sent = 0").run();
+    db.prepare('DELETE FROM alert_outages WHERE agent = ?').run('disk');
+  });
+}
+
 function projectTitle(name) {
   const clean = redact(name).replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim();
   return !clean || /[\\/]|\[REDACTED\]/.test(clean) ? 'Subcrew' : clean.slice(0, 80);
@@ -106,6 +126,9 @@ function message(item, run) {
         : run.status === 'limit_reached' ? 'The session reached a limit.' : 'The session failed.';
     }
     return { title, body, href };
+  }
+  if (item.kind === 'disk') {
+    return { title: 'Subcrew', body: "The server's disk is almost full. Less than 10 GB is free.", href: '#/settings/alerts' };
   }
   if (item.kind === 'agent') {
     const agent = AGENTS.find(a => a.id === item.agent);

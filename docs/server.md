@@ -22,4 +22,10 @@ GitHub tests the update on a separate branch and again on `main` before deployme
 for that version. Close it to retry, or wait for a newer release. A failed real agent check restores the previous
 server version. Set `AGENT_UPDATES=off` to stop updates.
 
+## Build folder cleanup
+
+Only in the web version, Subcrew removes rebuildable build folders from projects that have been idle for at least 24 hours. It checks a few minutes after start and then once an hour. It removes `node_modules` only when a `package.json` file sits beside it, and Rust `target` folders only when a `Cargo.toml` sits beside them and a `CACHEDIR.TAG` or `.rustc_info.json` file is inside them. Other folders such as `dist`, `build` and `.venv` stay, and so do `.git`, source files, symbolic links and folders that Git tracks files in. Busy projects and folders shared with a project that is not also quiet stay too.
+
+Each folder is first moved into `.subcrew-trash` in the projects folder and deleted from there, so stopping the app never leaves a half-deleted folder in a project. Leftovers in `.subcrew-trash` are removed at the start of the next check. Agents install the packages and build `target` again when they next need them.
+
 See also [release checks](developers.md#releases) and [phone alerts](using-it.md#alerts).

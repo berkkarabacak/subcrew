@@ -34,6 +34,8 @@ export const RUNTIME_INFO = path.join(DATA_DIR, 'runtime.json');
 export const KEY_FILES = ['claudeapi.key', 'claudeapi.key.txt', 'claudeapi.txt'].map((f) => path.join(APP_ROOT, f));
 /** Default home for project folders. Inside the app folder, so copying the app folder to another PC takes them along. */
 export const PROJECTS_DIR = process.env.RUNNER_PROJECTS_DIR ? path.resolve(process.env.RUNNER_PROJECTS_DIR) : path.join(APP_ROOT, 'projects');
+/** Holding folder for removed build folders; never a project folder. Created only when server build cleanup runs. */
+export const BUILD_TRASH_DIR = path.join(PROJECTS_DIR, '.subcrew-trash');
 
 for (const dir of [DATA_DIR, BACKUP_DIR, DB_BACKUP_DIR, LOG_DIR, TMP_DIR, AGENT_HOME, PROJECTS_DIR]) fs.mkdirSync(dir, { recursive: true });
 

@@ -129,7 +129,7 @@ Open **Settings → Alerts**. Nothing is sent until you enable a device or email
 2. On the web, **Email alerts** need email configured and enabled by an Owner under **Sign-in and email**. Add your address under **Your account** and confirm with an emailed sign-in link. The main Owner can use **Confirm my email** under **Sign-in and email**.
 3. Choose **Send a test alert**. Remove devices from any signed-in browser. Signing out removes that browser's alerts.
 
-By default, alerts cover finished app chats, failures, stuck sessions, limits, sign-in problems and exhausted usage. Owners also hear about failed server releases and agent program updates. **Other work finished** adds schedules, Keep going, manual runs and connected apps. Members only hear about sessions they start. Guests get no alerts.
+By default, alerts cover finished app chats, failures, stuck sessions, limits, sign-in problems and exhausted usage. Owners also hear about failed server releases and agent program updates. On a server, Owners also get **Server disk almost full** when less than 10 GB is free, and not again until free space has gone back above 12 GB. **Other work finished** adds schedules, Keep going, manual runs and connected apps. Members only hear about sessions they start. Guests get no alerts.
 
 Nearby updates for a chat are grouped. Tap an alert or follow its email link to open the chat. The project name may appear on the lock screen. Message text, logs and folder paths stay private. Subcrew must be running to send alerts, even with the browser closed.
 

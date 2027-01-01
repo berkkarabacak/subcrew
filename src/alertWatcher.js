@@ -2,7 +2,11 @@ import { db } from './db.js';
 import { bus } from './events.js';
 import { agentAvailability, agentSignedIn, refreshStaleStatuses } from './availability.js';
 import { getSetting } from './settings.js';
-import { flushAlerts, noteOutage, queueRun, subscribers } from './alerts.js';
+import { flushAlerts, noteDiskOutage, noteOutage, queueRun, subscribers } from './alerts.js';
+import { SERVER_MODE } from './serverMode.js';
+import { freeDiskBytes } from './system.js';
+
+const GB = 1024 ** 3;
 
 function checkAgents() {
   if (!subscribers().some(p => p.owner && p.options.agent)) return;
@@ -21,6 +25,14 @@ function checkAgents() {
   }
 }
 
+export function checkDisk() {
+  if (!SERVER_MODE) return;
+  const free = freeDiskBytes();
+  if (free == null) return;
+  if (free > 12 * GB) noteDiskOutage(false);
+  else if (free < 10 * GB) noteDiskOutage(true);
+}
+
 function warning() {
   console.warn('Subcrew could not check for alerts.');
 }
@@ -34,6 +46,7 @@ export function startAlerts() {
   const outbox = setInterval(() => flushAlerts().catch(warning), 3000).unref();
   const agents = setInterval(() => {
     try { checkAgents(); } catch { warning(); }
+    try { checkDisk(); } catch { warning(); }
   }, 60000).unref();
   return () => {
     bus.off('event', onRun);

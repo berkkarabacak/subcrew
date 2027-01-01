@@ -201,14 +201,19 @@ function agentEngineInfo() {
   return { version, binaryFound };
 }
 
-export async function diagnostics() {
-  let freeGb = null;
+/** Bytes available to unprivileged users on the data folder's filesystem, or null when statfs is unavailable. */
+export function freeDiskBytes() {
   try {
     const s = fs.statfsSync(DATA_DIR);
-    freeGb = Math.round(((s.bavail * s.bsize) / 1024 ** 3) * 10) / 10;
+    return s.bavail * s.bsize;
   } catch {
-    /* unsupported */
+    return null;
   }
+}
+
+export async function diagnostics() {
+  const free = freeDiskBytes();
+  const freeGb = free == null ? null : Math.round((free / 1024 ** 3) * 10) / 10;
   const gitBash = process.env.CLAUDE_CODE_GIT_BASH_PATH || (isWindows ? 'C:\\Program Files\\Git\\bin\\bash.exe' : null);
   return {
     app_version: appVersion(),

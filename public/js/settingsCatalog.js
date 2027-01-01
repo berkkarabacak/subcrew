@@ -29,6 +29,7 @@ export const SETTINGS_PAGES = {
       row('agent', 'Agent needs attention', 'When an agent needs sign-in or runs out of usage or credit.'),
       row('release', 'Server release failed', '', { forRole: 'owner' }),
       row('update', 'Agent program update failed', '', { forRole: 'owner' }),
+      row('disk', 'Server disk almost full', 'When less than 10 GB is free.', { forRole: 'owner' }),
       row('test', 'Send a test alert'),
     ],
   },

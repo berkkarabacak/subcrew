@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { db, now, transaction } from './db.js';
 import { SYSTEM_TIMEZONE, getSetting } from './settings.js';
-import { APP_ROOT, DATA_DIR, PROJECTS_DIR, isInside, samePath, canonicalPath } from './paths.js';
+import { APP_ROOT, DATA_DIR, PROJECTS_DIR, BUILD_TRASH_DIR, isInside, samePath, canonicalPath } from './paths.js';
 import { EFFORTS } from '../public/js/agents.js';
 import { validEffortId, LEVELS } from '../public/js/taskLevels.js';
 import { reviewPaths, DEFAULT_REVIEW_PATHS } from './reviewPolicy.js';
@@ -310,7 +310,7 @@ export function deletableFolder(project, others) {
     return { keep: `The folder could not be checked (${err.code ?? err.message}), so it is not deleted.` };
   }
   const real = canonicalPath(project.folder);
-  const holdsApp = [APP_ROOT, DATA_DIR].some((dir) => samePath(dir, real) || isInside(dir, real));
+  const holdsApp = [APP_ROOT, DATA_DIR, BUILD_TRASH_DIR].some((dir) => samePath(dir, real) || isInside(dir, real));
   if (holdsApp || !samePath(path.dirname(real), PROJECTS_DIR)) return { keep: "The folder is not one of the app's own project folders, so it is not deleted." };
   const shared = others.find((o) => samePath(o.folder, real) || isInside(o.folder, real) || isInside(real, o.folder));
   if (shared) return { keep: `The project "${shared.name}" uses this folder too, so it is not deleted.` };
