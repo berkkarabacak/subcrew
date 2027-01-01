@@ -10,6 +10,7 @@ import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from '.
 import { agentLinkRequest, imagePath, imageVersion, mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
 import { mountAlerts } from './alertRoutes.js';
 import { startAlerts } from './alertWatcher.js';
+import { startBuildCleanup } from './buildCleanup.js';
 import { mountMemberLimits } from './memberLimits.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountSignInPages } from './signinPages.js';
@@ -20,7 +21,7 @@ import { mountSignInProviders } from './signinProviders.js';
 import { mountOAuth } from './oauth.js';
 import { revokeAllOAuthGrants } from './oauthStore.js';
 import { acceptsHost, acceptsOrigin, normalizeWebAddress, webOrigin } from './webAddress.js';
-import { APP_ROOT, DATA_DIR, LOG_DIR, RUNTIME_INFO, PROJECTS_DIR, appVersion, samePath, isInside } from './paths.js';
+import { APP_ROOT, DATA_DIR, LOG_DIR, RUNTIME_INFO, PROJECTS_DIR, BUILD_TRASH_DIR, appVersion, samePath, isInside } from './paths.js';
 import { db, backupDatabaseIfDue, transaction } from './db.js';
 import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
 import { bus, emit } from './events.js';
@@ -336,6 +337,7 @@ function projectSummary({ pending_handover, ...p }, { home = false } = {}) {
 /** Rejects folders where an unattended agent should never work: drive roots, system folders, whole user folders. */
 async function checkFolderSafety(folder) {
   const resolved = path.resolve(folder);
+  if (samePath(resolved, BUILD_TRASH_DIR) || isInside(resolved, BUILD_TRASH_DIR)) return 'That folder belongs to Subcrew. Choose a separate folder inside the projects folder.';
   const lower = resolved.toLowerCase().replace(/[\\/]+$/, '');
   if ((samePath(resolved, APP_ROOT) || isInside(resolved, APP_ROOT)) && !isInside(resolved, PROJECTS_DIR)) {
     return `Inside the app folder, each project needs its own folder within the "projects" folder, for example ${path.join(PROJECTS_DIR, 'My website')}`;
@@ -825,7 +827,7 @@ function checkNameLength(name) {
 /** A new folder in `base` (the app's projects folder) for a project named `name`: empty, and not another project's folder. */
 function newProjectFolder(name, base = PROJECTS_DIR) {
   const used = new Set(listProjects().map((p) => path.resolve(p.folder).toLowerCase()));
-  return uniqueFolder(base, name, (folder) => used.has(path.resolve(folder).toLowerCase()));
+  return uniqueFolder(base, name, (folder) => used.has(path.resolve(folder).toLowerCase()) || samePath(folder, BUILD_TRASH_DIR));
 }
 
 /**
@@ -1847,6 +1849,7 @@ const dailyBackup = () => {
 };
 dailyBackup();
 setInterval(dailyBackup, 3600_000).unref();
+startBuildCleanup();
 // feat/activity-log: the daily history. Days it missed (the app was off, or stopped before a day ended) are filled in
 // one at a time, a little after the start so the start-up work and the first requests go first (other programs that
 // write to app.db then find it free); then yesterday and today are brought up to date every hour.

@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { generateVAPIDKeys } from 'web-push';
 import { removeFolder } from './fixtures/remove-folder.mjs';
 import { alertsPage } from '../public/js/alerts.js';
+import { SETTINGS_PAGES } from '../public/js/settingsCatalog.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'subcrew-alerts-'));
 process.env.RUNNER_DATA_DIR = path.join(root, 'data');
@@ -21,7 +22,7 @@ process.env.RUNNER_PUBLIC_URL = 'https://app.example.test';
 const { app } = await import('../src/server.js');
 const { runEndReason } = await import('../src/activity.js');
 const { emit } = await import('../src/events.js');
-const { startAlerts } = await import('../src/alertWatcher.js');
+const { startAlerts, checkDisk } = await import('../src/alertWatcher.js');
 const { db, now } = await import('../src/db.js');
 const { createSession, insertUser, SESSION_COOKIE } = await import('../src/auth.js');
 const { getSetting, setSetting, publicSettings } = await import('../src/settings.js');
@@ -427,4 +428,169 @@ test('a temporary push error on one device retries only that device', async () =
   await flushAlerts(send, at + 240000);
   await flushAlerts(send, at + 360000);
   assert.deepEqual(attempts.slice(2), ['phone']);
+});
+
+const GB = 1024 ** 3;
+const DISK_BODY = "The server's disk is almost full. Less than 10 GB is free.";
+const diskOutage = () => db.prepare('SELECT reason FROM alert_outages WHERE agent = ?').get('disk');
+
+test('disk alert warns once below 10 GB, holds through 11 GB, survives restart and re-arms above 12 GB', async (t) => {
+  device(owner);
+  device(member);
+  let free = 9 * GB;
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: free, bsize: 1 }));
+
+  checkDisk();
+  const expected = [{ id: owner.id, title: 'Subcrew', body: DISK_BODY, href: '#/settings/alerts' }];
+  assert.deepEqual(await collect(), expected, 'owner alerted once, member gets none');
+  assert.equal(diskOutage()?.reason, 'low');
+
+  checkDisk();
+  assert.deepEqual(await collect(), [], 'still below 10 GB does not repeat');
+  free = 11 * GB;
+  checkDisk();
+  assert.deepEqual(await collect(), [], '11 GB does not re-arm or repeat');
+  free = 9.5 * GB;
+  checkDisk();
+  assert.deepEqual(await collect(), [], 'dipping under 10 GB again without passing 12 GB does not repeat');
+
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs';
+    fs.statfsSync = () => ({ bavail: 9.5 * 1024 ** 3, bsize: 1 });
+    const { checkDisk } = await import('./src/alertWatcher.js');
+    const { db } = await import('./src/db.js');
+    checkDisk();
+    db.close();
+  `], { timeout: 15000 });
+  assert.deepEqual(await collect(), [], 'alerted low state survives a restart');
+
+  free = 12 * GB;
+  checkDisk();
+  assert.deepEqual(await collect(), [], 'exactly 12 GB is not above 12 GB');
+  free = 12.5 * GB;
+  checkDisk();
+  assert.equal(diskOutage(), undefined, 'above 12 GB clears the outage');
+  free = 9 * GB;
+  checkDisk();
+  assert.deepEqual(await collect(), expected, 'below 10 GB again after recovery alerts anew');
+});
+
+test('disk alert drops an unsent message on recovery and ignores statfs failures', (t) => {
+  device(owner);
+  let fail = false;
+  let free = 9 * GB;
+  t.mock.method(fs, 'statfsSync', () => {
+    if (fail) throw new Error('statfs unsupported');
+    return { bavail: free, bsize: 1 };
+  });
+  return (async () => {
+    fail = true;
+    checkDisk();
+    assert.deepEqual(await collect(), []);
+    assert.equal(diskOutage(), undefined);
+    const { diagnostics, freeDiskBytes } = await import('../src/system.js');
+    assert.equal(freeDiskBytes(), null);
+    assert.equal((await diagnostics()).free_disk_gb, null);
+
+    fail = false;
+    assert.equal(freeDiskBytes(), 9 * GB);
+    assert.equal((await diagnostics()).free_disk_gb, 9);
+    checkDisk();
+    assert.equal(diskOutage()?.reason, 'low');
+    assert.ok(db.prepare("SELECT 1 FROM alert_queue WHERE kind = 'disk' AND sent = 0").get());
+
+    free = 12.2 * GB;
+    checkDisk();
+    assert.equal(diskOutage(), undefined);
+    assert.deepEqual(await collect(), [], 'unsent disk alert dropped when space came back');
+  })();
+});
+
+test('disk alert is owners-only, on by default over saved options, and not used up without a subscriber or with option off', async (t) => {
+  let free = 9 * GB;
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: free, bsize: 1 }));
+
+  checkDisk();
+  assert.deepEqual(await collect(), []);
+  assert.equal(diskOutage(), undefined, 'nobody subscribed does not use up the alert');
+
+  device(member);
+  checkDisk();
+  assert.deepEqual(await collect(), [], 'only a member subscribed still does not use it up');
+  assert.equal(diskOutage(), undefined);
+
+  db.prepare('INSERT INTO alert_preferences(user_id, options) VALUES (?, ?)').run(owner.id, JSON.stringify({ agent: true }));
+  device(owner);
+  assert.equal(recipient(owner.id).options.disk, true, 'defaults merge into previously saved options');
+
+  checkDisk();
+  const expected = [{ id: owner.id, title: 'Subcrew', body: DISK_BODY, href: '#/settings/alerts' }];
+  assert.deepEqual(await collect(), expected, 'owner subscribing later while still low gets the alert');
+
+  free = 13 * GB;
+  checkDisk();
+  assert.deepEqual(await collect(), []);
+  assert.equal((await browser(owner)('PUT', '', { disk: false })).status, 200);
+  free = 9 * GB;
+  checkDisk();
+  assert.deepEqual(await collect(), [], 'option off gives no alert');
+  assert.equal(diskOutage(), undefined);
+
+  assert.equal((await browser(owner)('PUT', '', { disk: true })).status, 200);
+  checkDisk();
+  assert.deepEqual(await collect(), expected);
+
+  assert.equal((await browser(member)('PUT', '', { disk: true })).status, 400);
+  assert.equal((await browser(member)('PUT', '', { disk: false })).status, 400);
+  assert.doesNotMatch(alertsPage({ serverMode: true, me: member }), /alert-disk/);
+  assert.match(alertsPage({ serverMode: true, me: owner }), /alert-disk/);
+  assert.doesNotMatch(alertsPage({ serverMode: false, me: owner }), /alert-disk/);
+  const rows = SETTINGS_PAGES.alerts.rows;
+  const at = rows.findIndex(r => r.id === 'disk');
+  assert.equal(rows[at - 1]?.id, 'update');
+  assert.deepEqual(rows[at], { id: 'disk', name: 'Server disk almost full', description: 'When less than 10 GB is free.', forRole: 'owner' });
+});
+
+test('the minute timer checks disk even when agent alerts are off, and disk checks stay web-only', async (t) => {
+  device(owner);
+  assert.equal((await browser(owner)('PUT', '', { agent: false })).status, 200);
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: 8 * GB, bsize: 1 }));
+
+  const intervals = [];
+  const realSetInterval = globalThis.setInterval;
+  t.mock.method(globalThis, 'setInterval', (fn, ms) => {
+    intervals.push({ fn, ms });
+    return realSetInterval(() => {}, 2_000_000_000).unref();
+  });
+  const stop = startAlerts();
+  try {
+    const minute = intervals.find(i => i.ms === 60000);
+    assert.ok(minute, 'existing 60 second timer registered');
+    minute.fn();
+    const sent = await collect();
+    assert.deepEqual(sent, [{ id: owner.id, title: 'Subcrew', body: DISK_BODY, href: '#/settings/alerts' }]);
+  } finally {
+    stop();
+  }
+
+  const childEnv = {
+    ...process.env,
+    RUNNER_SERVER: '0',
+    RUNNER_DATA_DIR: path.join(root, 'desktop-alert-data'),
+    RUNNER_PROJECTS_DIR: path.join(root, 'desktop-alert-projects'),
+  };
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs';
+    fs.statfsSync = () => ({ bavail: 5 * 1024 ** 3, bsize: 1 });
+    const { db } = await import('./src/db.js');
+    const { checkDisk, startAlerts } = await import('./src/alertWatcher.js');
+    checkDisk();
+    const stop = startAlerts();
+    stop();
+    const outages = db.prepare("SELECT COUNT(*) AS n FROM alert_outages WHERE agent = 'disk'").get().n;
+    const queued = db.prepare("SELECT COUNT(*) AS n FROM alert_queue WHERE kind = 'disk'").get().n;
+    db.close();
+    console.log(JSON.stringify({ outages, queued }));
+  `], { env: childEnv, encoding: 'utf8', timeout: 15000 });
+  assert.deepEqual(JSON.parse(out.trim().split('\n').at(-1)), { outages: 0, queued: 0 });
 });

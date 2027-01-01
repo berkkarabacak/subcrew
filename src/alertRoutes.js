@@ -29,7 +29,7 @@ export function mountAlerts(app, wrap) {
     const { options, email, owner } = recipient(req.alertUser);
     for (const [key, value] of Object.entries(req.body ?? {})) {
       if (!Object.hasOwn(defaults, key) || typeof value !== 'boolean' ||
-          (!owner && ['release', 'update', 'automatic'].includes(key))) reject('Unknown alert option.');
+          (!owner && ['release', 'update', 'automatic', 'disk'].includes(key))) reject('Unknown alert option.');
       if (key === 'email' && value && !email) reject('Set up email and confirm your account address first.');
       options[key] = value;
     }
