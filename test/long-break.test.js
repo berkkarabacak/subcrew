@@ -75,18 +75,18 @@ test('setting off and excluded run kinds never get a long-break fresh start', ()
 });
 
 test('quiet log line wording and chat visibility (SHOWN_SYSTEM)', () => {
-  assert.equal(breakLengthText(3 * HOUR), '3 hour');
-  assert.equal(breakLengthText(45 * MIN), '45 minute');
+  assert.equal(breakLengthText(3 * HOUR), '3 hours');
+  assert.equal(breakLengthText(45 * MIN), '45 minutes');
   assert.ok(SHOWN_SYSTEM.test(freshBreakLogLine(3 * HOUR)), 'chat SHOWN_SYSTEM renders the quiet line');
   assert.ok(!/^Starting a fresh .*\((no previous session|a fresh session was requested)\)/.test(freshBreakLogLine(3 * HOUR)), 'not hidden by new-chat fresh filter');
   assert.ok(!SHOWN_SYSTEM.test('Saving a restore point of the project folder…'), 'bookkeeping lines still hidden');
   assert.equal(
     freshBreakLogLine(3 * HOUR),
-    "Fresh start after a 3 hour break, to save tokens. The agent has the latest messages and the project's memory."
+    "Fresh start after a break of 3 hours, to save tokens. The agent has the latest messages and the project's memory."
   );
   assert.equal(
     freshBreakLogLine(40 * MIN),
-    "Fresh start after a 40 minute break, to save tokens. The agent has the latest messages and the project's memory."
+    "Fresh start after a break of 40 minutes, to save tokens. The agent has the latest messages and the project's memory."
   );
 });
 

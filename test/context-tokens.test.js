@@ -228,7 +228,7 @@ test('Kimi: never leaves the sessions folder, even via .. or symlinks, and never
   const linkParent = path.join(home, 'sessions', 'wd_links');
   fs.mkdirSync(linkParent, { recursive: true });
   const linkDir = path.join(linkParent, sid);
-  fs.symlinkSync(outsideDir, linkDir, 'dir');
+  fs.symlinkSync(outsideDir, linkDir, 'junction'); // Windows allows junctions without special rights
   writeIndex(home, [{ sessionId: sid, sessionDir: linkDir }]);
   assert.equal(kimiContextWireFile(home, sid), null, 'symlinked sessionDir escaping sessions is refused');
   assert.equal(readKimiContextTokens(home, sid), null);
@@ -238,10 +238,18 @@ test('Kimi: never leaves the sessions folder, even via .. or symlinks, and never
   fs.mkdirSync(path.dirname(wireIn(realDir)), { recursive: true });
   const outsideWire = path.join(tmp, 'outside-wire.jsonl');
   writeLines(outsideWire, [stepEnd(500_000, 0, 0)]);
-  fs.symlinkSync(outsideWire, wireIn(realDir));
-  writeIndex(home, [{ sessionId: sid, sessionDir: realDir }]);
-  assert.equal(kimiContextWireFile(home, sid), null, 'symlinked wire.jsonl escaping sessions is refused');
-  assert.equal(readKimiContextTokens(home, sid), null);
+  let linked = true;
+  try {
+    fs.symlinkSync(outsideWire, wireIn(realDir));
+  } catch (err) {
+    if (process.platform !== 'win32' || err.code !== 'EPERM') throw err;
+    linked = false; // Windows needs special rights for links to files
+  }
+  if (linked) {
+    writeIndex(home, [{ sessionId: sid, sessionDir: realDir }]);
+    assert.equal(kimiContextWireFile(home, sid), null, 'symlinked wire.jsonl escaping sessions is refused');
+    assert.equal(readKimiContextTokens(home, sid), null);
+  }
 
   // Sanity: normal relative sessionDir inside sessions works.
   writeLines(wireIn(path.join(home, 'sessions', 'wd_rel', 's2')), [stepEnd(10, 20, 30)]);

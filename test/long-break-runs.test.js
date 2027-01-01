@@ -63,7 +63,7 @@ after(async () => {
 const MIN = 60_000;
 const HOUR = 3_600_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const QUIET_TEXT = "Fresh start after a 3 hour break, to save tokens. The agent has the latest messages and the project's memory.";
+const QUIET_TEXT = "Fresh start after a break of 3 hours, to save tokens. The agent has the latest messages and the project's memory.";
 
 let counter = 0;
 function newProject(agent, extra = {}) {
@@ -472,7 +472,7 @@ test('scheduled and keep-going (no-message) sessions follow the long-break rule 
   assert.equal(r2.conversation_id, r1.conversation_id);
   assert.notEqual(r2.session_id, r1.session_id);
   assert.equal(r2.session_mode, 'fresh (long break)');
-  assert.deepEqual(longBreakLines(r2), ["Fresh start after a 1 hour break, to save tokens. The agent has the latest messages and the project's memory."]);
+  assert.deepEqual(longBreakLines(r2), ["Fresh start after a break of 1 hour, to save tokens. The agent has the latest messages and the project's memory."]);
   assert.ok(promptOf(r2).includes('Started automatically because nothing was waiting. Do the next open plan step.'), 'keep-going line in buildPrompt');
   assert.ok(promptOf(r2).includes('# Fresh start after a long break'));
   assert.ok(promptOf(r2).includes('<brief path="/memories/brief.md">'));
@@ -548,7 +548,7 @@ test('two accounts of the same agent: context read from the session account home
     assert.notEqual(r2.session_id, r1.session_id);
     assert.equal(r2.session_account_id, acc2.id);
     assert.equal(r2.context_tokens, 160_000, 'new session context also read from second account home');
-    assert.deepEqual(longBreakLines(r2), ["Fresh start after a 45 minute break, to save tokens. The agent has the latest messages and the project's memory."]);
+    assert.deepEqual(longBreakLines(r2), ["Fresh start after a break of 45 minutes, to save tokens. The agent has the latest messages and the project's memory."]);
   } finally {
     db.prepare('UPDATE agent_accounts SET rest_until = NULL, reset_known = 0 WHERE id = ?').run(mainAcc.id);
     db.prepare('DELETE FROM agent_accounts WHERE id = ?').run(acc2.id);
@@ -663,6 +663,26 @@ test('run that did tools and hit its limit without a final reply: latest owner r
   const handoff = prompt.slice(prompt.indexOf('# Fresh start after a long break'));
   assert.ok(handoff.includes('UNANSWERED_OWNER_TASK_XYZ'), 'unanswered owner request from the limited run is in hand-over');
   assert.ok(handoff.includes('EARLIER_FINAL_REPLY'), 'previous final reply still present');
+});
+
+test('progress notes of a long run do not push the owner\'s earlier messages out of the hand-over', async () => {
+  const p = newProject('kimi');
+  const r1 = await runAndWait(p, { message: '[fake:echo] OWNER_DECISION_KEEP_ME', usages: usageEntries('kimi', 150_000) });
+  const ts = new Date(Date.now() - 3 * HOUR).toISOString();
+  const longId = Number(db.prepare(`INSERT INTO runs(project_id, trigger, started_at, ended_at, status, session_id, session_mode, conversation_id, agent, turns, context_tokens)
+    VALUES (?, 'chat', ?, ?, 'success', ?, 'resumed', ?, 'kimi', 90, 150000)`).run(p.id, ts, ts, r1.session_id, r1.conversation_id).lastInsertRowid);
+  const ins = db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, ?, ?, ?, ?)');
+  let seq = 0;
+  ins.run(longId, ++seq, ts, 'user', 'Do the long job');
+  for (let i = 0; i < 90; i++) {
+    ins.run(longId, ++seq, ts, 'assistant', `PROGRESS_NOTE ${i} ${'x'.repeat(400)}`);
+    ins.run(longId, ++seq, ts, 'tool', 'Read a file');
+  }
+  ins.run(longId, ++seq, ts, 'assistant', 'FINAL_ANSWER_OF_LONG_JOB');
+  const prompt = promptOf(await runAndWait(p, { message: '[fake:answer] go on' }));
+  const handoff = prompt.slice(prompt.indexOf('# Fresh start after a long break'));
+  for (const text of ['OWNER_DECISION_KEEP_ME', 'Do the long job', 'FINAL_ANSWER_OF_LONG_JOB']) assert.ok(handoff.includes(text), text);
+  assert.ok(!handoff.includes('PROGRESS_NOTE'));
 });
 
 test('long break then account switch on usage limit: replacement account gets the preceding exchange from this run', async (t) => {

@@ -433,10 +433,13 @@ const lastReplyRun = db.prepare(`SELECT r.id FROM runs r WHERE r.project_id = ? 
     SELECT 1 FROM run_logs l WHERE l.run_id = r.id AND l.type = 'assistant' AND TRIM(l.content) <> ''
   ) ORDER BY r.id DESC LIMIT 1`);
 const turnReplyLines = db.prepare('SELECT seq, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
+// Of the agent's lines only the last of each turn: its progress notes would push out what the owner wrote.
 const handoffBeforeReply = db.prepare(`SELECT l.run_id, l.seq, l.type, SUBSTR(l.content, 1, 2000) AS content FROM run_logs l JOIN runs r ON r.id = l.run_id
   WHERE r.project_id = ? AND r.conversation_id = ? AND r.review_of IS NULL
     AND (r.id < ? OR (r.id = ? AND l.seq <= ?))
     AND l.type IN ('user', 'assistant') AND TRIM(l.content) <> ''
+    AND (l.type = 'user' OR NOT EXISTS (SELECT 1 FROM run_logs later WHERE later.run_id = l.run_id AND later.seq > l.seq AND later.type = 'assistant'
+      AND NOT EXISTS (SELECT 1 FROM run_logs turn WHERE turn.run_id = l.run_id AND turn.seq > l.seq AND turn.seq < later.seq AND turn.type IN ('user', 'result'))))
   ORDER BY r.id DESC, l.seq DESC LIMIT 500`);
 
 export function restartedRun(runId, seq) {

@@ -157,7 +157,7 @@ test('long-break fresh start on a GitHub project keeps the branch, the open PR a
   stopRunRef = stopRun;
 
   const folder = path.join(tmp, 'work');
-  git(tmp, 'clone', bare, folder);
+  git(tmp, 'clone', '-c', 'core.autocrlf=false', bare, folder);
   git(folder, 'remote', 'set-url', 'origin', `http://127.0.0.1:${port}/git/owner/repo.git`);
   let p = createProject({ name: 'GH break', folder, agent: 'kimi', task_prompt: 'Keep going.', schedule: { type: 'interval', minutes: 30 } });
   ensureStandardEntries(p.id);
@@ -174,7 +174,7 @@ test('long-break fresh start on a GitHub project keeps the branch, the open PR a
         sid = db.prepare('SELECT session_id FROM runs WHERE id = ?').get(started.runId)?.session_id;
         if (!sid) await sleep(25);
       }
-      assert.ok(sid, 'session id saved during run');
+      { const r = db.prepare('SELECT status, error FROM runs WHERE id = ?').get(started.runId); assert.ok(sid, `no session id: ${r.status} ${r.error}`); }
       const home = process.env.KIMI_CODE_HOME;
       const dir = path.join(home, 'sessions', `ctx_${sid}`, sid);
       fs.mkdirSync(path.join(dir, 'agents', 'main'), { recursive: true });

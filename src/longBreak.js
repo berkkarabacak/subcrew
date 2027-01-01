@@ -41,19 +41,16 @@ export function freshStartAfterBreak({
   return { breakMs };
 }
 
-/** "45 minute" or "3 hour", to sit between "a " and " break". */
+/** "45 minutes", "3 hours" or "2 days". */
 export function breakLengthText(breakMs) {
   const minutes = Math.max(1, Math.round(Number(breakMs) / 60_000) || 1);
-  if (minutes >= 60) {
-    const hours = minutes % 60 === 0 ? minutes / 60 : Number((minutes / 60).toFixed(1));
-    return `${hours} hour`;
-  }
-  return `${minutes} minute`;
+  const [n, unit] = minutes < 60 ? [minutes, 'minute'] : minutes < 48 * 60 ? [Math.round(minutes / 60), 'hour'] : [Math.round(minutes / 1440), 'day'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
 }
 
 /** The one quiet line in the chat for a long-break fresh start. */
 export function freshBreakLogLine(breakMs) {
-  return `Fresh start after a ${breakLengthText(breakMs)} break, to save tokens. The agent has the latest messages and the project's memory.`;
+  return `Fresh start after a break of ${breakLengthText(breakMs)}, to save tokens. The agent has the latest messages and the project's memory.`;
 }
 
 /**
