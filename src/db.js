@@ -780,6 +780,28 @@ CREATE TABLE IF NOT EXISTS nodera_projects (
 CREATE INDEX IF NOT EXISTS nodera_projects_project ON nodera_projects(project_id);
 `);
 
+// Master (src/team.js): one project with is_master = 1 leads the team. team_jobs has one row per job given to an
+// agent: open (working or reported) or closed. It has no foreign key on project_id on purpose, so deleting a team
+// project keeps its job row (closed, reported as gone); deleting the Master removes its team rows through the
+// master_project_id foreign key. Runtime state of this app and its chats: not in the file backups (in app.db).
+addColumnIfMissing('projects', 'is_master', 'INTEGER NOT NULL DEFAULT 0');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS one_master_project ON projects(is_master) WHERE is_master = 1');
+db.exec(`CREATE TABLE IF NOT EXISTS team_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  master_project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  project_id INTEGER NOT NULL,
+  ticket TEXT,
+  chat INTEGER,
+  title TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'working',
+  last_report TEXT,
+  reported INTEGER NOT NULL DEFAULT 0,
+  created TEXT NOT NULL,
+  changed TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS team_jobs_open_project ON team_jobs(project_id) WHERE state != 'closed';
+CREATE INDEX IF NOT EXISTS team_jobs_master_state ON team_jobs(master_project_id, state);`);
+
 /**
  * Folds the write-ahead log back into app.db, so that app.db alone holds all data. Done when idle: a copy of
  * the app folder made while the app is running then still has a complete, consistent database.

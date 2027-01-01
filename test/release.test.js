@@ -262,3 +262,25 @@ test('a hung container start times out and cleans up before pausing the app', { 
   assert.equal(r.probes.length, 1);
   assert.doesNotMatch(r.calls, /pause-new-work|stop -t|rm agent-runner\b|run -d/);
 });
+
+test('sites on the same server are reached directly, and later updates keep them', { skip: process.platform === 'win32' }, t => {
+  const { invoke, at } = deployFixture(t);
+  const started = r => r.calls.split('\n').find(line => line.startsWith('run -d '));
+  assert.doesNotMatch(invoke('').calls, /--add-host/);
+  const both = /--add-host nodera\.example\.test:host-gateway --add-host wiki\.example\.test:host-gateway /;
+  for (const extra of [{ LOCAL_SITES: 'nodera.example.test, wiki.example.test' }, {}]) {
+    const r = invoke('', undefined, extra);
+    assert.equal(r.status, 0, r.output);
+    assert.match(started(r), both);
+    assert.match(r.probes[0], both, 'the test container is started the same way');
+    assert.match(fs.readFileSync(at('run.env'), 'utf8'), /^LOCAL_SITES=nodera\.example\.test,wiki\.example\.test$/m);
+  }
+  const saved = fs.readFileSync(at('run.env'), 'utf8');
+  for (const LOCAL_SITES of ['https://nodera.example.test', 'nodera.example.test:443', 'nodera.example.test,--privileged']) {
+    const r = invoke('', undefined, { LOCAL_SITES });
+    assert.equal(r.status, 1, r.output);
+    assert.match(r.output, /LOCAL_SITES must be host names/);
+    assert.doesNotMatch(r.calls, /^build |^run |^stop /m);
+    assert.equal(fs.readFileSync(at('run.env'), 'utf8'), saved);
+  }
+});

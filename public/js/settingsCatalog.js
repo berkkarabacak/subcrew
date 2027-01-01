@@ -61,6 +61,7 @@ export const SETTINGS_PAGES = {
       row('keep-going-failures', 'Keep going: failed sessions in a row', 'Keep going turns itself off after this many failed sessions in a row.', { keywords: 'keep going continue plan automatic idle failed errors' }),
       row('keep-going-parallel', 'Keep going: sessions at the same time', 'Keep going runs at most this many sessions at once, across all projects.', { keywords: 'keep going continue plan automatic idle parallel' }),
       row('keep-going-paid', 'Keep going: let paid agents keep going', 'May use Claude, OpenRouter and OpenAI API. These agents cost money. When off, keep going uses only ChatGPT, Kimi and Antigravity.', { keywords: 'keep going continue plan automatic idle paid cost money claude openrouter openai' }),
+      row('team-max-working', 'Master: jobs at the same time', 'At most this many team jobs work or have messages waiting in a queue at once (1 to 4).', { keywords: 'master team parallel working jobs agents places' }),
     ],
   },
   'task-levels': {

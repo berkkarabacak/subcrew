@@ -9,6 +9,8 @@ import {
 } from './memoryTools.js';
 import { SERVER_MODE, isLoopback } from './serverMode.js';
 import { getEntry } from './memory.js';
+import { getProject } from './projects.js';
+import { registerTeamTools } from './team.js';
 
 const grants = new Map();
 let serverPort = null;
@@ -58,6 +60,10 @@ function buildServer(grant) {
     { description: SEARCH_DESCRIPTION, inputSchema: searchInputShape, annotations: { readOnlyHint: true, openWorldHint: false } },
     handlers.search
   );
+  // Master leads the other agents through team_* tools. Team agents and ordinary projects never get them, and Claude
+  // (in-process createMemoryServer) never runs Master because Master is always a subscription agent.
+  const project = getProject(grant.projectId);
+  if (project?.is_master) registerTeamTools(server, project.id);
   return server;
 }
 

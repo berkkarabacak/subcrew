@@ -1,5 +1,5 @@
 // The start page: a message box that starts a new chat, what needs the owner and the chats.
-import { $, $$, api, esc, state, icon, toast, agentAvatar, agentLabel, timeAgo } from './util.js';
+import { $, $$, api, esc, state, icon, toast, attempt, agentAvatar, agentLabel, timeAgo } from './util.js';
 import { AGENTS, AGENT_PROBLEMS, agentProblem } from './agents.js';
 import { availabilitySentence, waitsForAgent } from './availability.js';
 import { availabilityBanners } from './availabilityUi.js';
@@ -8,6 +8,8 @@ import { SETTINGS_PAGES, settingsAvailable } from './settingsCatalog.js';
 import { loadDraft, saveDraft } from './chat.js';
 import { mountChatList } from './chatList.js';
 import { canSeeConnectivity, connectionChange, NO_INTERNET } from './connectivity.js';
+import { isMember } from './people.js';
+import { masterFirst, masterSetupHtml, teamNeedsRows } from './team.js';
 
 const NEEDS_SHOWN = 5;
 const OLD_FAILURE_MS = 7 * 86_400_000;
@@ -18,7 +20,7 @@ const LAST_PROJECT = 'homeProject';
 const chatHref = ({ id, sidebar_conversation_id: chat }) => `#/project/${id}${chat == null ? '' : `/chat/${chat}`}`;
 
 /** The projects that can take work, the latest activity first. */
-export const usableProjects = (projects) => projectLists(projects, []).get(0).filter((p) => !p.run_blocked_reason);
+export const usableProjects = (projects) => masterFirst(projectLists(projects, []).get(0).filter((p) => !p.run_blocked_reason));
 
 const KEY_MISSING = {
   claude: (settings) => !settings.has_api_key,
@@ -63,14 +65,15 @@ export function needsYou(context, now = Date.now()) {
     ].filter(Boolean).join(' · ');
     if (text) rows.push({ agent: p.agent, title: p.name, text, at: failed ? at : null, href: chatHref(p) });
   }
+  rows.push(...teamNeedsRows(context.team));
   if (offline && canSeeConnectivity(context)) {
     rows.unshift({ page: 'help', title: 'Internet', text: NO_INTERNET, href: '#/settings/help' });
   }
   return rows;
 }
 
-const rowHtml = ({ agent, page, title, text, href }, time) => `<li${page ? ` data-page="${page}"` : ''}><a href="${esc(href)}">
-    ${agent ? agentAvatar(agent, 14) : icon('globe', 24)}<span class="home-row-text"><b>${esc(title)}</b> ${esc(text)}</span>${time ? `<time>${esc(time)}</time>` : ''}</a></li>`;
+const rowHtml = ({ agent, page, icon: glyph, title, text, href }, time) => `<li${page ? ` data-page="${page}"` : ''}><a href="${esc(href)}">
+    ${agent ? agentAvatar(agent, 14) : icon(glyph ?? 'globe', 24)}<span class="home-row-text"><b>${esc(title)}</b> ${esc(text)}</span>${time ? `<time>${esc(time)}</time>` : ''}</a></li>`;
 
 const partHtml = (id, title) => `<section class="home-part" id="${id}" aria-labelledby="${id}-title" hidden>
     <h2 id="${id}-title">${title}</h2><div class="home-rows"></div></section>`;
@@ -99,11 +102,12 @@ function lastProject() {
   }
 }
 
-export function mountHome(view, { loadAgents, onDelete }) {
+export function mountHome(view, { loadAgents, onDelete, onMasterCreated } = {}) {
   let closed = false;
   let projects = state.projects.length ? state.projects : null; // null: not loaded yet
   let agents = {};
   let chosen = lastProject();
+  let masterPreselected = false;
   let allNeeds = false;
   let request = 0;
   const drawn = new Map();
@@ -112,11 +116,22 @@ export function mountHome(view, { loadAgents, onDelete }) {
     <div class="home-start">
       <h1>${state.guest ? 'Welcome to Subcrew' : 'What should we work on?'}</h1>
       ${state.guest ? '' : boxHtml()}
+      ${state.guest || isMember(state) ? '' : `<div class="home-master-setup" id="home-master-slot" hidden>${masterSetupHtml()}</div>`}
     </div>
     ${partHtml('home-needs', 'Needs you')}
     <div id="home-chats"></div>
   </div>`;
   if (!state.guest) wireBox();
+  $('#setup-master', view)?.addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    const made = await attempt(() => api('POST', '/api/team/setup', {}));
+    button.disabled = false;
+    if (!made || closed) return;
+    await loadProjects();
+    await onMasterCreated?.(made);
+    if (!closed) location.hash = `#/project/${made.id}`;
+  });
   $('#home-needs', view).addEventListener('click', (e) => {
     if (e.target.id !== 'home-all-needs') return;
     allNeeds = !allNeeds;
@@ -205,20 +220,28 @@ export function mountHome(view, { loadAgents, onDelete }) {
     $('#home-form', view).hidden = none;
     $('#home-new', view).hidden = !none;
     if (!usable.length) return;
-    // Kept from here on, so that new activity elsewhere does not change it under a message being written.
+    // Master, once it exists, is the first choice and preselected on the start page (until the owner picks another here).
+    const master = usable.find((p) => p.is_master);
+    if (master && !masterPreselected) {
+      chosen = master.id;
+      masterPreselected = true;
+    }
     const project = usable.find((p) => p.id === chosen) ?? usable[0];
     chosen = project.id;
     const picker = $('#home-project', view);
     if (picker !== document.activeElement) {
-      put(picker, `<optgroup label="Projects">${usable.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup><option value="new">New project…</option>`);
+      const masterOpt = master ? `<option value="${master.id}">${esc(master.name)}</option>` : '';
+      const rest = usable.filter((p) => !p.is_master);
+      put(picker, `${masterOpt}<optgroup label="Projects">${rest.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup><option value="new">New project…</option>`);
     }
     picker.value = String(project.id);
     // While the agent is out of usage or credit, the one that takes its new work does it.
     const fact = state.agentsAvailability?.[project.agent];
     const agent = (fact && !fact.available && fact.takes_new_work_instead) || project.agent;
     const label = agentLabel(agent);
+    const who = project.is_master ? 'Master' : label;
     put($('#home-agent', view), `<span class="composer-agent">${agentAvatar(agent, 16)}</span><span>${esc(label)}</span>`);
-    $('#home-message', view).placeholder = project.active_run_id ? `${label} is working there. Your message waits for its turn…` : `Tell ${label} what to do…`;
+    $('#home-message', view).placeholder = project.active_run_id ? `${who} is working there. Your message waits for its turn…` : `Tell ${who} what to do…`;
   }
 
   function drawPart(id, rows, time, more = '') {
@@ -230,6 +253,8 @@ export function mountHome(view, { loadAgents, onDelete }) {
   function draw() {
     if (!state.guest) {
       drawBox();
+      const slot = $('#home-master-slot', view);
+      if (slot) slot.hidden = projects === null || Boolean(projects.some((p) => p.is_master)) || isMember(state);
       // A Member cannot open the owner's Settings pages: for them the banner above the page tells about an agent.
       const needs = needsYou({ ...state, projects: projects ?? [], agents }).filter(({ page }) => !page || settingsAvailable(SETTINGS_PAGES[page], state));
       const more = needs.length > NEEDS_SHOWN

@@ -129,7 +129,9 @@ function limitsPage({ settings }) {
       'When a stuck run stops, its changes stay in the folder. Send a message to continue.') +
     settingsSection('Restore points', field('restore-size', 'backup_size_limit_mb', 'MB')) +
     // feat/idle-projects: the limits of keep going.
-    keepGoingSettingsHtml(settings);
+    keepGoingSettingsHtml(settings) +
+    settingsSection('Master', field('team-max-working', 'team_max_working', 'jobs'),
+      'Master never starts more than this many team jobs at once. The rest wait on its list in memory.');
 }
 
 const PAID_PAGES = {

@@ -218,8 +218,9 @@ async function prompt(params) {
   const text = params.prompt.map((p) => p.text ?? '').join('\n');
   const sid = params.sessionId;
   cancelled.delete(sid);
+  const promptSession = loadState().sessions[sid] ?? {};
   fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'prompts.jsonl'), `${JSON.stringify({
-    sessionId: sid, text, home: process.env.HOME, kimiHome: home ?? null,
+    sessionId: sid, text, cwd: promptSession.cwd ?? null, mcpUrl: promptSession.mcpUrl ?? null, home: process.env.HOME, kimiHome: home ?? null,
     compactRatio: process.env.KIMI_LOOP_COMPACTION_TRIGGER_RATIO,
     noUpdate: process.env.KIMI_CODE_NO_AUTO_UPDATE, noCron: process.env.KIMI_DISABLE_CRON, steps: process.env.KIMI_LOOP_MAX_STEPS_PER_TURN,
   })}\n`);
@@ -286,6 +287,52 @@ async function work(params, prompted) {
   }
   if (text.startsWith('The app restarted while you were working.')) {
     text = process.env.FAKE_RESTART_WAIT ? '[fake:hang-hard]' : '[fake:echo] Continued after restart.';
+  }
+  // Team/Master tests: [fake:tool=<name>] {json} on one line calls that MCP tool on this run's server, records the
+  // outcome in mcp-calls.jsonl and ends the turn (as Master does after giving out work). Purely opt-in markers.
+  // [fake:hold-mcp=<token>] keeps the session (and its MCP grant address) open until the test creates
+  // release-mcp-<token> in FAKE_KIMI_STATE, then ends the turn normally. Also ends if cancelled.
+  const holdMcp = text.match(/\[fake:hold-mcp=([\w-]+)\]/);
+  if (holdMcp) {
+    const releaseFile = path.join(process.env.FAKE_KIMI_STATE, `release-mcp-${holdMcp[1]}`);
+    const deadline = Date.now() + 120_000;
+    while (!cancelled.has(sid) && !fs.existsSync(releaseFile) && Date.now() < deadline) await sleep(50);
+    if (cancelled.has(sid)) return { stopReason: 'cancelled' };
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Master hold finished.' } });
+    return { stopReason: 'end_turn' };
+  }
+  const toolMarks = session.mcpUrl ? [...text.matchAll(/\[fake:tool=([a-z0-9_]+)\][ \t]*(\{[^\r\n]*\})/g)] : [];
+  if (toolMarks.length) {
+    await mcp(session.mcpUrl, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake-kimi', version: '1' } }, 1);
+    await mcp(session.mcpUrl, 'notifications/initialized', {});
+    let rpcId = 100;
+    for (const mark of toolMarks) {
+      const toolName = mark[1];
+      let args = {};
+      try { args = JSON.parse(mark[2]); } catch { /* bad json recorded as call error below */ }
+      const r = await mcp(session.mcpUrl, 'tools/call', { name: toolName, arguments: args }, rpcId++);
+      const outText = r.result?.content?.[0]?.text ?? JSON.stringify(r.error ?? null);
+      fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'mcp-calls.jsonl'), `${JSON.stringify({
+        tool: toolName, args, isError: Boolean(r.result?.isError), text: outText,
+      })}\n`);
+    }
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'I used the team tools and end my turn now.' } });
+    return { stopReason: 'end_turn' };
+  }
+  if (text.includes('<team-reports>')) {
+    const dir = process.env.FAKE_KIMI_STATE;
+    const answerFile = path.join(dir, 'team-answer.txt');
+    let reply = fs.existsSync(answerFile) ? fs.readFileSync(answerFile, 'utf8').trim() : 'Master read the team report.';
+    const w = reply.match(/\[fake:wait=(\d+)\]/);
+    if (w) {
+      await sleep(Number(w[1]));
+      reply = reply.replace(w[0], '').trim();
+    }
+    if (reply.includes('[fake:fail]') || fs.existsSync(path.join(dir, 'fail-team-reports'))) {
+      return { stopReason: 'end_turn', failed: { code: 'provider.api_error', name: 'APIProviderError', message: 'Master report session failed (scripted)' } };
+    }
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply || 'Master read the team report.' } });
+    return { stopReason: 'end_turn' };
   }
   if (text.startsWith('SUBCREW RISK REVIEW')) {
     if (process.env.FAKE_REVIEW_TAMPER) fs.writeFileSync(path.join(session.cwd, 'reviewer-write.txt'), 'must be restored');

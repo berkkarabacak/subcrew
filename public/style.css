@@ -1557,3 +1557,36 @@ button.person-menu { padding: 4px 6px; display: inline-flex; align-items: center
   .file-browser { grid-template-columns: minmax(0, 1fr); }
   .file-browser-tree { max-height: 32dvh; }
 }
+
+/* Master: sidebar entry, report lines in Master's chat and the team bar above its message box. */
+.side-master { display: flex; align-items: center; margin: 0 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.side-master .side-master-link { flex: 1; padding: 5px 8px; border-radius: 8px; font-weight: 650; }
+.side-master .side-master-link:hover { background: var(--side-hover); }
+.side-master .side-master-link[aria-current] { background: var(--side-active); box-shadow: inset 2px 0 var(--accent); }
+.side-master-icon { display: inline-flex; color: var(--accent-dark); }
+.side-master .side-dot { margin-right: 8px; }
+
+.team-report-turn { margin: 12px 0; }
+.team-reports { display: grid; gap: 6px; }
+.team-report-line {
+  display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 8px 12px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
+  color: var(--text); text-decoration: none; font-size: 13.5px;
+}
+.team-report-line:hover { background: var(--panel-hover); border-color: var(--border-strong); }
+.team-report-line:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-report-line > .ic { flex-shrink: 0; color: var(--muted); }
+.team-report-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.team-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-bottom: 8px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel); font-size: 13px;
+}
+.team-counts { color: var(--muted); overflow-wrap: anywhere; }
+.team-bar button { flex-shrink: 0; }
+
+@media (max-width: 767px) {
+  .team-report-line { min-height: 44px; padding: 9px 10px; }
+  .team-bar { padding: 8px 10px; }
+}

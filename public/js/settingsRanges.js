@@ -28,4 +28,6 @@ export const SETTINGS_RANGES = {
   keep_going_gap_minutes: [0, 24 * 60],
   keep_going_max_failures: [1, 10],
   keep_going_max_parallel: [1, 20],
+  // Master: jobs working or queued at once (src/team.js).
+  team_max_working: [1, 4],
 };

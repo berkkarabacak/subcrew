@@ -117,6 +117,8 @@ export const OWNER_ONLY_WRITE_ROUTES = writeTable([
   'POST /api/restart',
   'POST /api/validate-folder',
   'POST /api/pick-folder',
+  'POST /api/team/setup',
+  'POST /api/team/stop-all',
   'POST /api/projects/:id/move-into-app',
   'POST /api/projects/:id/open',
   'POST /api/share-copy',
@@ -159,6 +161,7 @@ const MEMBER_HIDDEN = [
   /^\/api\/mcp(?:\/|$)/i,
   // feat/agent-credits: the owner's fuel gauge (what each agent has left).
   /^\/api\/credits(?:\/|$)/i,
+  /^\/api\/team(?:\/|$)/i,
 ];
 
 export function routeIn(table, method, requestPath) {

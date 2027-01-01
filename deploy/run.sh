@@ -12,6 +12,8 @@
 #   CPUS, MEMORY  the container's limits (default 1 CPU and 1536m)
 #   TZ_NAME       the time zone of the app's log (default Europe/Istanbul)
 #   NETWORK       also join this Docker network, for a web server that runs in Docker (it reaches agent-runner:4280)
+#   LOCAL_SITES   other sites on this same server that the app calls, for example nodera.example.com (commas between
+#                 several). The container reaches them directly, for servers that cannot open their own public address
 # For this run only: SKIP_DEPLOY_PREFLIGHT=1 skips the test container.
 set -euo pipefail
 
@@ -41,11 +43,13 @@ CPUS="${CPUS:-1}"
 MEMORY="${MEMORY:-1536m}"
 TZ_NAME="${TZ_NAME:-Europe/Istanbul}"
 NETWORK="${NETWORK:-}"
+LOCAL_SITES="${LOCAL_SITES:-}"
 WAIT_IDLE_MINUTES="${WAIT_IDLE_MINUTES:-60}"
 [[ "$WAIT_IDLE_MINUTES" =~ ^(0|[1-9][0-9]*)$ ]] || fail "WAIT_IDLE_MINUTES must be a whole number of minutes."
 
 [ -n "${DOMAIN:-}${PUBLIC_URL:-}" ] || fail "Say where people will open the app, for example: DOMAIN=agents.example.com $0"
-if [ -n "${DOMAIN:-}" ] && ! [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; then
+HOST_NAME='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
+if [ -n "${DOMAIN:-}" ] && ! [[ "$DOMAIN" =~ $HOST_NAME ]]; then
   fail "DOMAIN must be a host name such as agents.example.com (without https:// and without a path)."
 fi
 if [ -n "${PUBLIC_URL:-}" ] && ! [[ "$PUBLIC_URL" =~ ^https?://[^/]+/?$ ]]; then
@@ -60,6 +64,13 @@ fi
 if [ -n "$NETWORK" ]; then
   docker network inspect "$NETWORK" >/dev/null 2>&1 || fail "There is no Docker network \"$NETWORK\" (see: docker network ls)."
 fi
+site_hosts=()
+IFS=', ' read -ra sites <<<"$LOCAL_SITES"
+for site in ${sites[@]+"${sites[@]}"}; do
+  [[ "$site" =~ $HOST_NAME ]] || fail "LOCAL_SITES must be host names such as nodera.example.com, with commas between them (no https:// and no path)."
+  site_hosts+=(--add-host "$site:host-gateway")
+done
+LOCAL_SITES="$(IFS=,; echo "${sites[*]-}")"
 APP_URL="$(app_url)"
 save_config
 
@@ -89,7 +100,7 @@ else
 fi
 
 options=("${limits[@]}" --security-opt no-new-privileges --cap-drop ALL
-  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3)
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 ${site_hosts[@]+"${site_hosts[@]}"})
 if [ -n "$NETWORK" ]; then options+=(--network "$NETWORK"); fi
 
 # Test the same port publishing and network as the app, without mounting its data.

@@ -41,7 +41,7 @@ const automaticRunning = db.prepare("SELECT COUNT(*) AS n FROM runs WHERE trigge
 // Longest without a session first, so that the parallel cap does not always favour the same projects.
 const keepGoingProjects = db.prepare(`SELECT p.id FROM projects p
   LEFT JOIN (SELECT project_id, MAX(ended_at) AS ended FROM runs WHERE status != 'skipped' AND review_of IS NULL GROUP BY project_id) r ON r.project_id = p.id
-  WHERE p.keep_going = 1 ORDER BY COALESCE(r.ended, ''), p.id`);
+  WHERE p.keep_going = 1 AND COALESCE(p.is_master, 0) = 0 ORDER BY COALESCE(r.ended, ''), p.id`);
 
 /**
  * The start of the day of `now` in the time zone `tz` (the project's: its schedule and the times in its notes, such as

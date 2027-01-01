@@ -103,8 +103,8 @@ function conversation(req, id) {
   return conversations.get(key);
 }
 
-function resolveProject(ref) {
-  const projects = listProjects();
+function resolveProject(ref, includeMaster = true) {
+  const projects = includeMaster ? listProjects() : listProjects().filter((p) => !p.is_master);
   const wanted = String(ref ?? '').trim();
   const lower = wanted.toLowerCase();
   let found = /^\d+$/.test(wanted) ? projects.find((p) => p.id === Number(wanted)) : null;
@@ -176,7 +176,7 @@ function cleanProjectFields(fields) {
   return input;
 }
 
-function normalizeChange(raw, context) {
+function normalizeChange(raw, context, includeMaster = true) {
   const change = cleanObject(raw);
   const type = change.type ?? change.kind;
   if (!CHANGE_TYPES.has(type)) {
@@ -220,7 +220,7 @@ function normalizeChange(raw, context) {
     return { type, level: change.level, entry };
   }
   if (type === 'project') {
-    const project = resolveProject(change.project ?? change.project_id);
+    const project = resolveProject(change.project ?? change.project_id, includeMaster);
     const fields = cleanProjectFields(change.fields ?? change.values);
     const folder = fields.sidebar_folder_id ?? fields.sidebar_folder;
     delete fields.sidebar_folder_id;
@@ -248,7 +248,7 @@ function normalizeChange(raw, context) {
     return { type, values: input };
   }
   if (type === 'send_message') {
-    const project = resolveProject(change.project ?? change.project_id);
+    const project = resolveProject(change.project ?? change.project_id, includeMaster);
     const message = String(change.message ?? '').trim();
     if (!message || message.length > 20_000) throw httpError(400, 'Give a project message of 1 to 20,000 characters.');
     return { type, project: project.id, message, new_chat: Boolean(change.new_chat) };
@@ -341,7 +341,7 @@ async function propose(req, body) {
   const raw = Array.isArray(body.changes) ? body.changes : [];
   if (!raw.length || raw.length > 10) throw httpError(400, 'Propose between 1 and 10 changes.');
   const context = cleanObject(body.context);
-  const changes = raw.map((change) => normalizeChange(change, context));
+  const changes = raw.map((change) => normalizeChange(change, context, ownerRequest(req)));
   await validateProposal(changes);
   const state = conversation(req, body.session_id);
   const id = `change_${crypto.randomBytes(16).toString('hex')}`;
@@ -443,9 +443,9 @@ async function undo(req, body, helpers) {
   return { undone: true, summary: 'The last reversible change was put back.', results, ui, card: { id: `undo_${Date.now()}`, title: 'Change undone', summary: 'The previous values were restored.', status: 'undone' } };
 }
 
-function navigation(page, project) {
+function navigation(page, project, includeMaster = true) {
   if (project != null) {
-    const p = resolveProject(project);
+    const p = resolveProject(project, includeMaster);
     const suffix = page && page !== 'project' && page !== 'chat' ? `/${String(page).replace(/^project\//, '')}` : '';
     if (suffix && !['memory', 'runs', 'files', 'setup'].includes(suffix.slice(1))) throw httpError(400, 'Unknown project page.');
     return `#/project/${p.id}${suffix}`;
@@ -565,7 +565,7 @@ async function runTool(req, body, helpers) {
   const args = cleanObject(body.arguments);
   const withSession = { ...args, session_id: body.session_id, context: body.context };
   if (name === 'get_status') {
-    const status = await statusFacts({ includeTaskLevels: true });
+    const status = await statusFacts({ includeTaskLevels: true, includeMaster: ownerRequest(req) });
     const facts = {
       agents: Object.fromEntries(Object.keys(AGENTS).map((agent) => [agent, status[agent]])),
       task_levels: status.task_levels,
@@ -576,8 +576,8 @@ async function runTool(req, body, helpers) {
     return ownerRequest(req) ? facts : withoutOwnerFields(facts);
   }
   if (name === 'get_settings') return { settings: voiceSettings(), forbidden: 'Keys, passwords, tokens and account sign-in are never returned or changed.' };
-  if (name === 'list_projects') return { projects: projectListFacts(helpers), sidebar_folders: listFolders().map(({ id, name: folderName }) => ({ id, name: folderName })) };
-  if (name === 'get_project') return projectFacts(resolveProject(args.project), helpers);
+  if (name === 'list_projects') return { projects: projectListFacts(helpers, { includeMaster: ownerRequest(req) }), sidebar_folders: listFolders().map(({ id, name: folderName }) => ({ id, name: folderName })) };
+  if (name === 'get_project') return projectFacts(resolveProject(args.project, ownerRequest(req)), helpers);
   if (name === 'propose_change') return propose(req, withSession);
   if ((name === 'apply_change' || name === 'undo_last_change') && req.session?.role === 'guest') {
     throw httpError(403, 'This is a view-only demo login, so the change was not saved. Tell the guest the owner can make it with one yes.');
@@ -585,7 +585,7 @@ async function runTool(req, body, helpers) {
   refuseMemberSettingsChange(req, withSession, name);
   if (name === 'apply_change') return apply(req, withSession, helpers);
   if (name === 'undo_last_change') return undo(req, withSession, helpers);
-  if (name === 'open_page') return { navigate: navigation(args.page, args.project) };
+  if (name === 'open_page') return { navigate: navigation(args.page, args.project, ownerRequest(req)) };
   throw httpError(400, 'Unknown voice tool.');
 }
 

@@ -68,6 +68,8 @@ export const DEFAULTS = {
   keep_going_max_failures: 2,
   keep_going_max_parallel: 3,
   keep_going_paid: false,
+  // Master (src/team.js): at most this many team jobs working or waiting in a queue at once (1 to 4).
+  team_max_working: 3,
   backup_size_limit_mb: 500,
   budget_paused_month: '',
   heartbeat: '',
@@ -139,7 +141,7 @@ function normalize(key, value) {
     const n = Number(value);
     const [min, max] = SETTINGS_RANGES[key];
     if (!Number.isFinite(n)) return DEFAULTS[key];
-    return Math.min(max, Math.max(min, key.startsWith('picture_') && key !== 'picture_api_daily_usd' ? Math.floor(n) : n));
+    return Math.min(max, Math.max(min, (key.startsWith('picture_') && key !== 'picture_api_daily_usd') || key === 'team_max_working' ? Math.floor(n) : n));
   }
   if (key === 'picture_api_model') return ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'].includes(value) ? value : DEFAULTS[key];
   if (key === 'picture_api_quality') return ['low', 'medium', 'high'].includes(value) ? value : DEFAULTS[key];

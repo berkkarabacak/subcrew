@@ -12,6 +12,7 @@ import { logStepKind, stepTime, stepTimesOf, stepTimeText, stepsTimeSuffix, work
 import { modelLabel, modelName } from './modelLabels.js';
 import { DRAFT_PREFIX, mayKeepDrafts } from './drafts.js';
 import { resultActions, resultReply, splitReply } from './result.js';
+import { teamBarHtml, teamBarText, teamReportLinksHtml } from './team.js';
 
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
@@ -19,7 +20,7 @@ const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
  * App notes worth showing in the conversation; the other system lines are bookkeeping. feat/agent-stand-in: another
  * agent does the project's new work, or its own agent takes (or took) the work back.
  */
-export const SHOWN_SYSTEM = /^Starting a fresh|^Fresh start after |^Saved to GitHub:|^The app restarted during this run|plan is done|schedule was paused|does this project's new work|t(?:akes|ook) this project's work back/i;
+export const SHOWN_SYSTEM = /^Starting a fresh|^Fresh start after |^Saved to GitHub:|^The app restarted during this run|^Reports from team agents|plan is done|schedule was paused|does this project's new work|t(?:akes|ook) this project's work back/i;
 
 let view = null;
 
@@ -87,6 +88,19 @@ export async function renderChat(el, project, conversationId, { stale = () => fa
   renderQueue();
   renderWorking();
   if (writable) wireComposer();
+  if (project.is_master) {
+    refreshTeamBar();
+    $('#team-stop-all', el)?.addEventListener('click', async (e) => {
+      const button = e.currentTarget;
+      const ok = await confirmModal('Stop all?', 'This stops Master and every working team agent. Nothing is deleted and team jobs stay open.', 'Stop all');
+      if (!ok || view?.el !== el) return;
+      button.disabled = true;
+      await attempt(() => api('POST', '/api/team/stop-all', {}), 'Stopping Master and the team');
+      if (view?.el !== el) return;
+      button.disabled = false;
+      refreshTeamBar();
+    });
+  }
   $('#restore-chat', el)?.addEventListener('click', async (e) => {
     const button = e.currentTarget;
     button.disabled = true;
@@ -138,7 +152,7 @@ export async function focusChatRun(runId, logId, stale) {
 }
 
 function introHtml(project) {
-  const label = agentLabel(project.agent);
+  const label = project.is_master ? 'Master' : agentLabel(project.agent);
   return `<div class="chat-intro">
       <div class="intro-mark">${agentAvatar(project.agent, 26)}</div>
       <h1>What should ${label} do?</h1>
@@ -203,8 +217,9 @@ function sessionSummary(project) {
 }
 
 export function composerHtml(project, isNew) {
-  const label = agentLabel(project.agent);
+  const label = project.is_master ? 'Master' : agentLabel(project.agent);
   return `<div class="composer-wrap">
+      ${project.is_master ? teamBarHtml() : ''}
       <div class="queue" id="queue" hidden></div>
       <div class="github-card-slot" id="github-card" hidden></div>
       <form class="composer" id="composer">
@@ -348,8 +363,11 @@ function appendEntry(turn, e) {
 function entryHtml(turn, e) {
   const agent = turn.run.agent ?? view.project.agent;
   switch (e.type) {
-    case 'user':
+    case 'user': {
+      const reports = teamReportLinksHtml(view.project, e.content);
+      if (reports) return `<div class="team-report-turn" data-log="${e.seq}">${reports}</div>`;
       return `<div class="msg user" data-log="${e.seq}"><div class="bubble" title="${esc(fmtTime(e.ts))}">${esc(e.content)}</div></div>`;
+    }
     case 'assistant':
       if (turn.reply?.seq === e.seq) return '';
       return `<div class="msg agent" data-log="${e.seq}">${agentAvatar(agent)}<div class="prose markdown">${md(relativize(e.content, view.project.folder))}</div></div>`;
@@ -819,7 +837,7 @@ function renderComposerState() {
   if (!view?.writable) return;
   const input = $('#composer-input', view.el);
   if (!input) return;
-  const label = agentLabel(activeTurn()?.run.agent ?? view.project.agent);
+  const label = view.project.is_master ? 'Master' : agentLabel(activeTurn()?.run.agent ?? view.project.agent);
   const busy = Boolean(view.project.active_run_id);
   const isNew = view.conversationId === 'new';
   input.placeholder = busy ? `${label} is working. Add a message to the queue…` : isNew ? `Tell ${label} what to do…` : `Reply to ${label}…`;
@@ -1067,6 +1085,18 @@ export async function chatOnRunUpdated(ev) {
   }
 }
 
+let teamBarRequest = 0;
+/** Updates "2 working · 1 finished" above Master's message box without touching the Stop all button or focus. */
+async function refreshTeamBar() {
+  if (!view?.project?.is_master) return;
+  const el = view.el;
+  const mine = ++teamBarRequest;
+  const summary = await api('GET', '/api/team/status').catch(() => null);
+  if (!summary || view?.el !== el || mine !== teamBarRequest) return;
+  const counts = $('#team-counts', el);
+  if (counts) counts.textContent = teamBarText(summary);
+}
+
 /** The project summary changed (active run, waiting messages, current conversation). */
 export function chatProjectUpdated(project) {
   if (!view || project.id !== view.projectId) return;
@@ -1075,6 +1105,7 @@ export function chatProjectUpdated(project) {
   renderWorking();
   renderComposerHint();
   mountComposerChoices();
+  refreshTeamBar();
 }
 
 /** A queued message started a run: if it was written in this "new chat" view, follow it into its conversation. */

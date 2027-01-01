@@ -3,7 +3,7 @@ import { pictureStatus } from './pictureStore.js';
 import { db } from './db.js';
 import { appVersion } from './paths.js';
 import { getSetting } from './settings.js';
-import { AGENTS, listProjects, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, isSubscription } from './projects.js';
+import { AGENTS, listProjects, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, isSubscription, masterProjectIds, isMasterProject } from './projects.js';
 import { checkOpenRouterKey, listOpenRouterModels } from './openrouterApi.js';
 import { checkOpenAiKey } from './openaiApi.js';
 import { openAiStatus } from './agents/codexInfo.js';
@@ -99,7 +99,7 @@ function compactAgent(block, { models }) {
  * problem, default_model, model_count and credits; working_now; projects_on_stand_in; the task levels with their
  * suggestions; and the number of idle projects. `models`: the model lists in the compact form too.
  */
-export async function statusFacts({ includeTaskLevels = false, detail = true, models = false } = {}) {
+export async function statusFacts({ includeTaskLevels = false, detail = true, models = false, includeMaster = true } = {}) {
   const levels = includeTaskLevels ? getTaskLevels() : null;
   const needsOpenRouterModels = getSetting('openrouter_key') || (levels && Object.values(levels).some(({ agent }) => agent === 'openrouter'));
   const [codex, kimi, antigravity, claudeModels, openrouter, openRouterModels, openai, openAiKey] = await Promise.all([
@@ -107,7 +107,9 @@ export async function statusFacts({ includeTaskLevels = false, detail = true, mo
     checkOpenRouterKey(), needsOpenRouterModels ? listOpenRouterModels().catch(() => null) : null,
     openAiStatus().catch(() => null), checkOpenAiKey(),
   ]);
-  const projects = listProjects();
+  const projects = includeMaster ? listProjects() : listProjects().filter((p) => !p.is_master);
+  const visibleIds = new Set(projects.map((p) => p.id));
+  const standInRows = () => includeMaster ? projectsOnStandIn() : projectsOnStandIn().filter((r) => visibleIds.has(r.id));
   const facts = Object.fromEntries(availabilityFacts().map((fact) => [fact.agent, fact]));
   // feat/agent-credits: the key's own limit is kept, so the pages and create_project can use it without asking again.
   recordOpenRouterKey(openrouter);
@@ -163,7 +165,7 @@ export async function statusFacts({ includeTaskLevels = false, detail = true, mo
     taskLevels = Object.fromEntries(Object.entries(plain).map(([level, fact]) => [level, { ...fact, suggested_order: byLevel[level] }]));
     notSuggested = skipped;
   }
-  const working = workingNow().filter((w) => w.run_id != null).map((w) => ({
+  const working = workingNow().filter((w) => w.run_id != null && (includeMaster || visibleIds.has(w.project_id))).map((w) => ({
     id: w.project_id,
     name: w.project,
     started_at: w.since,
@@ -183,7 +185,7 @@ export async function statusFacts({ includeTaskLevels = false, detail = true, mo
       more: 'status with detail: true adds every model list, the idle projects with their reasons, the projects that keep going and the stuck check (models: true adds only the model lists).',
     });
     // Always there, even when empty, as in the detailed answer.
-    return { ...compact, picture_jobs: pictureStatus(), working_now: working, projects_on_stand_in: projectsOnStandIn() };
+    return { ...compact, picture_jobs: pictureStatus(), working_now: working, projects_on_stand_in: standInRows() };
   }
   return {
     app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
@@ -195,7 +197,7 @@ export async function statusFacts({ includeTaskLevels = false, detail = true, mo
     },
     projects: projects.length,
     // feat/agent-stand-in: the projects whose own agent is out, with the agent that does their work meanwhile.
-    projects_on_stand_in: projectsOnStandIn(),
+    projects_on_stand_in: standInRows(),
     working_now: working,
     // feat/idle-projects: projects that worked in the last 14 days (or keep going) and have nothing to do now, longest
     // idle first: give them their next job.
@@ -240,8 +242,8 @@ const idleFields = (p, s) => ({
 const homeAgent = (p) => (p.home_agent && p.home_agent !== p.agent ? p.home_agent : undefined);
 
 /** The read model behind the MCP list_projects tool. */
-export function projectListFacts(helpers) {
-  return listProjects().map((p) => {
+export function projectListFacts(helpers, { includeMaster = true } = {}) {
+  return listProjects().filter((p) => includeMaster || !p.is_master).map((p) => {
     const s = helpers.projectSummary(p);
     return drop({
       id: p.id,
@@ -338,14 +340,16 @@ export function withoutOwnerFields(value) {
 }
 const yes = (value) => ['1', 'true', 'yes'].includes(String(value ?? '').toLowerCase());
 
-async function overview() {
-  const status = await statusFacts();
+async function overview(includeMaster = true) {
+  const status = await statusFacts({ includeMaster });
   const agents = Object.fromEntries(Object.keys(AGENTS).map((agent) => [agent, status[agent]]));
+  const visible = listProjects().filter((p) => includeMaster || !p.is_master);
+  const visibleIds = new Set(visible.map((p) => p.id));
   return {
     version: appVersion(),
     mode: SERVER_MODE ? 'web' : 'desktop',
     agents,
-    working_now: workingNow().filter((w) => w.run_id != null).map((w) => ({
+    working_now: workingNow().filter((w) => w.run_id != null && visibleIds.has(w.project_id)).map((w) => ({
       id: w.project_id,
       name: w.project,
       agent: w.agent,
@@ -354,15 +358,29 @@ async function overview() {
       queued_messages: w.queued,
     })),
     projects_on_stand_in: status.projects_on_stand_in,
-    queued_messages: Object.fromEntries(listProjects().map((p) => [p.id, queuedMessages(p.id).length])),
+    queued_messages: Object.fromEntries(visible.map((p) => [p.id, queuedMessages(p.id).length])),
   };
+}
+
+function withoutMasterRows(value) {
+  const masterIds = masterProjectIds();
+  const walk = (node) => {
+    if (Array.isArray(node)) {
+      return node.filter((item) => !(item && typeof item === 'object' && item.project_id != null && masterIds.has(Math.abs(Number(item.project_id))))).map(walk);
+    }
+    if (!node || typeof node !== 'object') return node;
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
+  };
+  return walk(value);
 }
 
 export function mountPublicApi(app, helpers) {
   const { wrap: wrapOwner, requireProject } = helpers;
   const wrap = (handler) => wrapOwner(async (req, res) => {
     const out = await handler(req, res);
-    return ownerRequest(req) ? out : withoutOwnerFields(out);
+    if (ownerRequest(req)) return out;
+    // Hide Master rows (project_id keys) from aggregate usage/activity answers for Members and guests too.
+    return withoutMasterRows(withoutOwnerFields(out));
   });
   mountPictureApi(app);
   app.use('/api/v1', (req, res, next) => {
@@ -370,23 +388,26 @@ export function mountPublicApi(app, helpers) {
     next();
   });
 
-  app.get('/api/v1/overview', wrap(overview));
+  app.get('/api/v1/overview', wrap((req) => overview(ownerRequest(req))));
   // feat/agent-credits: the MCP status tool's answer (compact; ?detail=true for every model list and the idle
   // projects, ?models=true for only the model lists), with each agent's credits and the suggestions per task level.
   app.get('/api/v1/status', wrap((req) => statusFacts({
-    includeTaskLevels: true, detail: yes(req.query.detail), models: yes(req.query.models),
+    includeTaskLevels: true, detail: yes(req.query.detail), models: yes(req.query.models), includeMaster: ownerRequest(req),
   })));
-  app.get('/api/v1/projects', wrap(() => projectListFacts(helpers)));
-  app.get('/api/v1/projects/:id', wrap((req) => projectFacts(requireProject(req.params.id), helpers, {
-    includeQueueText: false, initializeMemory: !req.oauthGrant,
-  })));
+  app.get('/api/v1/projects', wrap((req) => projectListFacts(helpers, { includeMaster: ownerRequest(req) })));
+  app.get('/api/v1/projects/:id', wrap((req) => {
+    const p = requireProject(req.params.id);
+    if (p.is_master && !ownerRequest(req)) throw httpError(404, 'Project not found');
+    return projectFacts(p, helpers, { includeQueueText: false, initializeMemory: !req.oauthGrant });
+  }));
   app.get('/api/v1/projects/:id/runs', wrap((req) => {
     const p = requireProject(req.params.id);
+    if (p.is_master && !ownerRequest(req)) throw httpError(404, 'Project not found');
     return db.prepare('SELECT * FROM runs WHERE project_id = ? AND review_of IS NULL ORDER BY id DESC LIMIT ?').all(p.id, runLimit(req.query.limit)).map((run) => runFacts(run, helpers));
   }));
   app.get('/api/v1/runs/:id', wrap((req) => {
     const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(Number(req.params.id));
-    if (!run) throw httpError(404, 'Run not found');
+    if (!run || (isMasterProject(run.project_id) && !ownerRequest(req))) throw httpError(404, 'Run not found');
     return runFacts(run, helpers);
   }));
   app.get('/api/v1/usage', wrap((req) => {
