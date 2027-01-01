@@ -928,6 +928,37 @@ test('an owner writing directly to an open team agent gets its next answer repor
   assert.equal(deliveredReportBlocks().filter((x) => x.content.includes('owner-direct-second')).length, 1);
 });
 
+test('an owner message handed over into the same running team session is reported once, alongside the first answer', async (t) => {
+  t.after(async () => { releaseAllHolds(); await cleanTeamState(); });
+  await cleanTeamState();
+  const proj = await mkProject('Same run handover project', 'kimi', { check_command: '' });
+  const b = await openBridge();
+  const token = `sr${Date.now().toString(36)}${++bridgeSeq}`;
+  const markA = `handover-first-${token}`;
+  const markB = `handover-second-${token}`;
+  await callOk(b.url, 'team_start', {
+    project: proj.id, title: 'Same-run handover job', task: `First part [fake:wait=1800] [fake:echo] ${markA}`,
+  });
+  await until('team session running on proj', () =>
+    rows("SELECT COUNT(*) AS n FROM runs WHERE project_id = ? AND status = 'running'", proj.id)[0].n === 1, 20_000);
+  const sent = await api('POST', `/api/projects/${proj.id}/chat`, { message: `Owner mid-run [fake:echo] ${markB}`, new_conversation: false });
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  assert.ok(sent.json?.queued || sent.body?.queued || sent.json?.item || sent.json?.runId, JSON.stringify(sent.json));
+  await closeBridge();
+
+  await until('both first and same-run owner answers reported', () => {
+    const blocks = deliveredReportBlocks().filter((x) => x.content.includes('Same-run handover job'));
+    const a = blocks.filter((x) => x.content.includes(markA)).length;
+    const c = blocks.filter((x) => x.content.includes(markB)).length;
+    return a === 1 && c === 1;
+  }, 40_000, 150);
+  await sleep(2000);
+  const blocks = deliveredReportBlocks().filter((x) => x.content.includes('Same-run handover job'));
+  assert.equal(blocks.filter((x) => x.content.includes(markA)).length, 1, 'first answer reported exactly once');
+  assert.equal(blocks.filter((x) => x.content.includes(markB)).length, 1, 'mid-run owner answer reported exactly once');
+  assert.equal(rows("SELECT COUNT(*) AS n FROM runs WHERE project_id = ? AND review_of IS NULL AND COALESCE(check_attempt, 0) = 0 AND status != 'skipped'", proj.id)[0].n, 1, 'both turns ran in one single session run');
+});
+
 test('held reports after Master failure are released once more, stay held and show in Needs you after a second failure, then person message delivers', async (t) => {
   t.after(async () => {
     fs.rmSync(path.join(tmp, 'fail-team-reports'), { force: true });
@@ -1436,6 +1467,29 @@ test('Members and guests neither see nor write to Master through any route or AP
       assert.equal(r.status, want, `${label} GET ${p} expected ${want}, got ${r.status}`);
     }
 
+    // Encoded, hex and signed forms of Master's id: Express decodes route params before handlers run Number(id).
+    const pct = (n) => '%' + String(n).charCodeAt(0).toString(16) + String(n).slice(1);
+    const pidForms = [...new Set([pct(webMasterId), '0x' + webMasterId.toString(16), '+' + webMasterId, '%20' + webMasterId + '%20'])];
+    assert.ok(pidForms.some((s) => !/^\d+$/.test(s)));
+    for (const seg of pidForms) {
+      for (const tail of ['', '/runs', `/conversations/${webCid}`, '/memory', '/files']) {
+        const r = await webCall(webPort, 'GET', `/api/projects/${seg}${tail}`, { cookie: ck });
+        assert.equal(r.status, 404, `${label} GET /api/projects/${seg}${tail} expected 404, got ${r.status}`);
+      }
+      assert.equal((await webCall(webPort, 'GET', `/preview/${seg}/`, { cookie: ck })).status, 404, `${label} encoded /preview/${seg}/`);
+      assert.equal((await webCall(webPort, 'GET', `/api/v1/projects/${seg}`, { cookie: ck })).status, 404, `${label} encoded v1 project`);
+      assert.equal((await webCall(webPort, 'GET', `/api/v1/projects/${seg}/runs`, { cookie: ck })).status, 404, `${label} encoded v1 project runs`);
+    }
+    for (const seg of [...new Set([pct(masterRunId), '0x' + Number(masterRunId).toString(16), '+' + masterRunId])]) {
+      assert.equal((await webCall(webPort, 'GET', `/api/runs/${seg}`, { cookie: ck })).status, 404, `${label} encoded GET run ${seg}`);
+      assert.equal((await webCall(webPort, 'GET', `/api/v1/runs/${seg}`, { cookie: ck })).status, 404, `${label} encoded v1 run ${seg}`);
+      assert.equal((await webCall(webPort, 'POST', `/api/runs/${seg}/restore`, { cookie: ck, body: {} })).status, label === 'guest' ? 403 : 404);
+    }
+    if (label === 'member') {
+      assert.equal((await webCall(webPort, 'PUT', `/api/projects/${pidForms[0]}`, { cookie: ck, body: { name: 'pwned' } })).status, 404);
+      assert.equal((await webCall(webPort, 'POST', `/api/projects/${pidForms[1]}/chat`, { cookie: ck, body: { message: 'sneak' } })).status, 404);
+    }
+
     // Lists, counts, search and public API leave Master out.
     const chats = await webCall(webPort, 'GET', '/api/chats', { cookie: ck });
     assert.ok(!chats.json.chats.some((c) => c.project_id === webMasterId));
@@ -1460,6 +1514,62 @@ test('Members and guests neither see nor write to Master through any route or AP
     // Ordinary project still works for this caller (guard is Master-specific).
     assert.equal((await webCall(webPort, 'GET', `/api/projects/${normalId}`, { cookie: ck })).status, 200);
   }
+
+  // Live event stream (SSE): members and guests get ordinary project updates, never Master log/run/team events or text.
+  const openSse = (ck) => new Promise((resolve, reject) => {
+    let settled = false;
+    const req = http.request({
+      host: '127.0.0.1', port: webPort, method: 'GET', path: '/api/events',
+      headers: { Host: WEB_PUBLIC, 'X-Forwarded-Proto': 'https', Cookie: ck },
+    }, (res) => {
+      if (res.statusCode !== 200) { reject(new Error('SSE status ' + res.statusCode)); res.resume(); return; }
+      const events = [];
+      let buf = '';
+      res.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          const frame = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('data: ')) {
+              try { events.push(JSON.parse(line.slice(6))); } catch { /* keep-alive or partial */ }
+            }
+          }
+        }
+      });
+      settled = true;
+      resolve({ events, close: () => req.destroy() });
+    });
+    req.on('error', (err) => { if (!settled) reject(err); });
+    req.end();
+  });
+
+  const mStream = await openSse(memberCk);
+  const gStream = await openSse(guestCk);
+  const oStream = await openSse(ownerCookie);
+  try {
+    await sleep(200); // all three listeners attached on server bus
+    const mPrivate = await webCall(webPort, 'POST', `/api/projects/${webMasterId}/chat`, { cookie: ownerCookie, body: { message: 'Owner master secret text [fake:echo] master-sse-secret-xyz' } });
+    const nPublic = await webCall(webPort, 'POST', `/api/projects/${normalId}/chat`, { cookie: ownerCookie, body: { message: 'Ordinary update [fake:echo] normal-sse-public-xyz' } });
+    const mRid = mPrivate.json?.runId ?? mPrivate.body?.runId;
+    const nRid = nPublic.json?.runId ?? nPublic.body?.runId;
+    assert.ok(mRid && nRid, `both SSE runs started: ${JSON.stringify([mPrivate.json, nPublic.json])}`);
+    await until('both SSE test runs finished', () =>
+      webRows('SELECT status FROM runs WHERE id IN (?, ?) AND status = ?', mRid, nRid, 'success').length === 2, 30_000);
+    await until('owner SSE received Master secret reply', () => JSON.stringify(oStream.events).includes('master-sse-secret-xyz'), 10_000, 100);
+    await sleep(600); // window in which any leaked Master events would have arrived on member/guest streams
+  } finally {
+    mStream.close(); gStream.close(); oStream.close();
+  }
+
+  for (const [label, st] of [['member', mStream], ['guest', gStream]]) {
+    assert.ok(st.events.some((e) => e?.data?.projectId === normalId), `${label} still receives ordinary project events over SSE`);
+    assert.ok(!st.events.some((e) => e?.data?.projectId === webMasterId || e?.data?.masterProjectId === webMasterId || e?.type === 'team-changed'), `${label} received no Master project/team SSE events`);
+    const raw = JSON.stringify(st.events);
+    assert.ok(!raw.includes('master-sse-secret-xyz') && !raw.includes('Owner master secret text'), `${label} SSE stream has no Master message or reply text`);
+  }
+  assert.ok(oStream.events.some((e) => e?.data?.projectId === webMasterId), 'owner still receives Master events over SSE');
 
   // Master row unchanged after all Member/guest attempts.
   const mRow = webRows('SELECT name, is_master FROM projects WHERE id = ?', webMasterId)[0];

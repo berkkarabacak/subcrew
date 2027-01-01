@@ -109,7 +109,7 @@ What Master never does:
 
 Limits and rules:
 
-- **Settings → Runs and limits → Master: jobs at the same time** (default 3, from 1 to 4) caps how many team jobs work or wait at once. This setting travels in backups. Extra jobs wait on a list in Master's memory.
+- **Settings → Runs and limits → Master: jobs at the same time** (default 3, from 1 to 4) caps how many team jobs work or wait at once. This setting travels in backups; the Master project itself and its memory are left out of file backups, so press **Set up Master** again on a restored copy. Extra jobs wait on a list in Master's memory.
 - Master never starts a job on a busy project, a project with other waiting messages, a picture project, Master itself or a project another account made. Follow-ups go in the job's own chat (`team_message`). `team_read` gives up to 6,000 characters of the last answer plus check, review, changed files and pull request. `team_stop` stops an agent and can close the job. Nothing is deleted.
 - Reports are collected for 20 seconds and sent as one message. A job is reported only after its check command, automatic repair and review are over. Each answer is reported once, also across a restart. Writing to a team agent yourself is still possible while its job is open, and its next answer is reported too. A deleted team project's job closes and is reported as gone.
 - After a failed Master session, held reports are released once more. If that fails too they stay and show under **Needs you**. After you press **Stop**, held reports wait for your next message.

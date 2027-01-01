@@ -12,7 +12,7 @@ import { logStepKind, stepTime, stepTimesOf, stepTimeText, stepsTimeSuffix, work
 import { modelLabel, modelName } from './modelLabels.js';
 import { DRAFT_PREFIX, mayKeepDrafts } from './drafts.js';
 import { resultActions, resultReply, splitReply } from './result.js';
-import { teamBarHtml, teamBarText, teamReportsHtml } from './team.js';
+import { teamBarHtml, teamBarText, teamReportLinksHtml } from './team.js';
 
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
@@ -364,7 +364,7 @@ function entryHtml(turn, e) {
   const agent = turn.run.agent ?? view.project.agent;
   switch (e.type) {
     case 'user': {
-      const reports = teamReportsHtml(e.content);
+      const reports = teamReportLinksHtml(view.project, e.content);
       if (reports) return `<div class="team-report-turn" data-log="${e.seq}">${reports}</div>`;
       return `<div class="msg user" data-log="${e.seq}"><div class="bubble" title="${esc(fmtTime(e.ts))}">${esc(e.content)}</div></div>`;
     }

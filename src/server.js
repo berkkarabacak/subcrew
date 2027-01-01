@@ -230,13 +230,21 @@ app.use((req, res, next) => {
   const masterIds = masterProjectIds();
   if (!masterIds.size) return next();
   if (/^\/api\/team(?:\/|$)/i.test(p)) return res.status(403).json({ error: 'Master is only for owners.', owner_only: true });
-  const projectSeg = /^\/(?:api\/(?:v1\/)?projects|api\/order\/projects|preview)\/([^/]+)/i.exec(p)?.[1];
-  if (projectSeg && /^\d+$/.test(projectSeg) && masterIds.has(Number(projectSeg))) {
+  // Route params are decoded by Express and handlers look up Number(id): decode once and compare Number here too.
+  const pathId = (seg) => {
+    if (seg == null) return null;
+    let text = seg;
+    try { text = decodeURIComponent(seg); } catch { /* keep raw text */ }
+    const n = Number(text);
+    return Number.isSafeInteger(n) ? n : null;
+  };
+  const masterProjectId = pathId(/^\/(?:api\/(?:v1\/)?projects|api\/order\/projects|preview)\/([^/]+)/i.exec(p)?.[1]);
+  if (masterProjectId != null && masterIds.has(masterProjectId)) {
     return res.status(404).json({ error: 'Project not found' });
   }
-  const runSeg = /^\/api\/(?:v1\/)?runs\/([^/]+)/i.exec(p)?.[1];
-  if (runSeg && /^\d+$/.test(runSeg)) {
-    const run = db.prepare('SELECT project_id FROM runs WHERE id = ?').get(Number(runSeg));
+  const masterRunId = pathId(/^\/api\/(?:v1\/)?runs\/([^/]+)/i.exec(p)?.[1]);
+  if (masterRunId != null) {
+    const run = db.prepare('SELECT project_id FROM runs WHERE id = ?').get(masterRunId);
     if (run && masterIds.has(Number(run.project_id))) return res.status(404).json({ error: 'Run not found' });
   }
   if (/^\/api\/order\/projects$/i.test(p)) {
@@ -1680,6 +1688,19 @@ app.post('/api/backup/import', wrap(async (req) => {
 
 // ---------- Live updates (Server-Sent Events) ----------
 
+const eventRunProjectStmt = db.prepare('SELECT project_id FROM runs WHERE id = ?');
+function masterEventInStream(event, masterIds) {
+  if (event?.type === 'team-changed') return true;
+  const d = event?.data ?? {};
+  const ids = [d.projectId, d.project_id, d.masterProjectId, ...(Array.isArray(d.projectIds) ? d.projectIds : [])];
+  if (ids.some((pid) => pid != null && masterIds.has(Number(pid)))) return true;
+  if (d.projectId == null && d.project_id == null && d.runId != null) {
+    const run = eventRunProjectStmt.get(Number(d.runId));
+    if (run && masterIds.has(Number(run.project_id))) return true;
+  }
+  return false;
+}
+
 app.get('/api/events', (req, res) => {
   // X-Accel-Buffering: a proxy in front (nginx on the server) must pass every update on at once.
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -1689,7 +1710,11 @@ app.get('/api/events', (req, res) => {
   const write = (chunk) => {
     if (!res.writableEnded && !res.destroyed) res.write(chunk);
   };
-  const send = (event) => write(`data: ${JSON.stringify(event)}\n\n`);
+  const allowMaster = maySeeMaster(req);
+  const send = (event) => {
+    if (!allowMaster && masterEventInStream(event, masterProjectIds())) return;
+    write(`data: ${JSON.stringify(event)}\n\n`);
+  };
   bus.on('event', send);
   const ping = setInterval(() => write(': ping\n\n'), 25_000);
   const stop = () => {

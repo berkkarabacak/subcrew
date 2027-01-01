@@ -4,7 +4,7 @@
 // review are over). Reports are recorded in team_jobs before anything is sent, so a restart never loses or doubles
 // one: rows with reported = 0 and last_report set are the batch still to send.
 import { z } from 'zod';
-import { db, now } from './db.js';
+import { db, now, transaction } from './db.js';
 import { bus, emit } from './events.js';
 import { redact } from './redact.js';
 import { getSetting } from './settings.js';
@@ -60,12 +60,19 @@ const maxLogSeqStmt = db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM run_l
 const insertLogStmt = db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, ?, ?, ?, ?)');
 const lastMasterChatRunStmt = db.prepare(`SELECT id, project_id, conversation_id FROM runs
   WHERE project_id = ? AND (? IS NULL OR conversation_id = ?) AND review_of IS NULL ORDER BY id DESC LIMIT 1`);
+const jobByIdStmt = db.prepare('SELECT * FROM team_jobs WHERE id = ?');
+const teamQueueItemStmt = db.prepare("SELECT id, conversation_id FROM chat_queue WHERE project_id = ? AND started_by_kind = 'team' AND started_by_id = ? ORDER BY id DESC LIMIT 1");
+const teamRunStmt = db.prepare("SELECT id, conversation_id FROM runs WHERE project_id = ? AND started_by_kind = 'team' AND started_by_id = ? ORDER BY id DESC LIMIT 1");
+const personQueueRowsStmt = db.prepare(`SELECT id, conversation_id, new_conversation FROM chat_queue WHERE project_id = ? AND started_by_kind IN ${PERSON_KINDS_SQL} ORDER BY id`);
+const queueRowExistsStmt = db.prepare('SELECT id FROM chat_queue WHERE id = ?');
+const deliveryRowStmt = db.prepare('SELECT run_id, seq FROM chat_queue_deliveries WHERE queue_id = ?');
 
 let rt = null; // helpers and runner/controlMcp functions, given by startTeam
 let runtime = null; // mirror of the saved runtime row
 let flushTimer = null;
 let sweepTimer = null;
 let sweeping = false;
+const sendingJobs = new Set(); // job ids whose message send is in flight in THIS process
 
 const logErr = (err) => console.error('Master team:', redact(err?.stack ?? err?.message ?? String(err)));
 const refuse = (message) => { throw new Error(message); };
@@ -90,6 +97,11 @@ function freshRuntime(master) {
     lastSeenEndRunId: id ? Number(maxMasterEndRunStmt.get(id).m) : 0,
     lastPersonRunId: id ? Number(maxPersonRunStmt.get(id).m) : 0,
     lastPersonQueueId: id ? Number(maxPersonQueueStmt.get(id).m) : 0,
+    parkedReports: [],
+    followUps: {},
+    personInbox: {},
+    personQueueFloor: {},
+    inflight: {},
   };
 }
 
@@ -226,7 +238,7 @@ function writeMasterNote(master, content) {
   emit('log', { runId: run.id, projectId: run.project_id, seq, ts, type: 'system', content, conversationId: run.conversation_id });
 }
 
-/** Sends collected unsent reports as one message to the Master's present chat. Synchronous. */
+/** Sends collected unsent reports (and reports parked before follow-ups) as one message. Synchronous and atomic. */
 function deliverBatch({ countWake = true } = {}) {
   if (!rt) return false;
   clearTimeout(flushTimer);
@@ -235,8 +247,8 @@ function deliverBatch({ countWake = true } = {}) {
   if (!master) return false;
   const state = ensureRuntime(master);
   if (state.stoppedByOwner) return false;
-  const all = unsentJobs.all(master.id);
-  if (!all.length) return false;
+  const parked = Array.isArray(state.parkedReports) ? state.parkedReports : [];
+  if (!unsentJobs.all(master.id).length && !parked.length) return false;
   if (state.wakeCount >= MAX_WAKE) {
     if (!state.runawayAnnounced) {
       state.runawayAnnounced = true;
@@ -246,41 +258,56 @@ function deliverBatch({ countWake = true } = {}) {
     }
     return false;
   }
-  const rows = [];
+  const items = [];
+  parked.forEach((r, index) => { if (r && typeof r === 'object') items.push({ row: null, parkedIndex: index, r }); });
+  for (const row of unsentJobs.all(master.id)) {
+    const r = parseSavedReport(row.last_report);
+    if (r) items.push({ row, parkedIndex: -1, r });
+  }
+  items.sort((a, b) => String(a.r.at ?? '').localeCompare(String(b.r.at ?? '')) || (a.parkedIndex >= 0 ? -1 : 1) - (b.parkedIndex >= 0 ? -1 : 1));
+
+  const chosen = [];
   const blocks = [];
   let size = 0;
-  for (const row of all) {
-    let r = null;
-    try { r = JSON.parse(row.last_report); } catch { /* skip unreadable */ }
-    if (!r) continue;
-    const block = reportBlock(r);
-    if (rows.length && size + block.length + 2 > BATCH_TEXT_MOST) break;
-    rows.push(row);
+  for (const item of items) {
+    const block = reportBlock(item.r);
+    if (chosen.length && size + block.length + 2 > BATCH_TEXT_MOST) continue;
+    chosen.push(item);
     blocks.push(block);
     size += block.length + 2;
   }
-  if (!rows.length) return false;
-  let result;
+  if (!chosen.length) return false;
+  const rows = chosen.filter((c) => c.row).map((c) => c.row);
+  const parkedIdx = new Set(chosen.filter((c) => c.parkedIndex >= 0).map((c) => c.parkedIndex));
+  const text = batchEnvelope(blocks);
+  const markSent = db.prepare('UPDATE team_jobs SET reported = 1, changed = ? WHERE id = ? AND reported = 0');
+  let sent = false;
   try {
-    result = rt.sendMessage(master.id, batchEnvelope(blocks), {
-      newConversation: false, conversationId: master.conversation_id ?? null, attribution: TEAM_ATTRIBUTION,
-    });
+    // One SQLite transaction: the message entering Master's queue and the reports marked delivered commit together.
+    sent = transaction(() => {
+      const result = rt.sendMessage(master.id, text, {
+        newConversation: false, conversationId: master.conversation_id ?? null, attribution: TEAM_ATTRIBUTION,
+      });
+      if (!result || result.status === 'skipped') return false;
+      const ts = now();
+      for (const row of rows) markSent.run(ts, row.id);
+      if (parkedIdx.size) state.parkedReports = (state.parkedReports ?? []).filter((_, i) => !parkedIdx.has(i));
+      if (countWake) state.wakeCount += 1;
+      saveRuntime();
+      return true;
+    }, 'IMMEDIATE');
   } catch (err) {
     logErr(err);
     return false;
   }
-  if (!result || result.status === 'skipped') return false;
-  const ts = now();
-  const markSent = db.prepare('UPDATE team_jobs SET reported = 1, changed = ? WHERE id = ?');
-  for (const row of rows) markSent.run(ts, row.id);
-  if (countWake) state.wakeCount += 1;
-  saveRuntime();
+  if (!sent) return false;
   emit('team-changed', { projectId: master.id, masterProjectId: master.id });
   return true;
 }
 
 function ensureFlushTimer(masterId) {
-  if (!rt || !masterId || flushTimer || !hasUnsentJob.get(masterId)) return;
+  const hasParked = runtime?.masterId === masterId && Array.isArray(runtime.parkedReports) && runtime.parkedReports.length > 0;
+  if (!rt || !masterId || flushTimer || (!hasUnsentJob.get(masterId) && !hasParked)) return;
   const state = runtime;
   // Even at the wake-up limit one flush must run to write the single held-reports line and set runawayAnnounced.
   if (state && state.masterId === masterId && (state.stoppedByOwner || (state.wakeCount >= MAX_WAKE && state.runawayAnnounced))) return;
@@ -303,9 +330,12 @@ function safeMessageState(ticketId) {
 }
 
 function recordAnswerIfFinal(row) {
+  if (sendingJobs.has(row.id)) return;
   const st = safeMessageState(row.ticket);
   if (!st || st.state !== 'final' || !st.data || st.data.status === 'held') return;
+  const prior = parseSavedReport(row.last_report);
   const report = makeReport(row, st.data);
+  report.runFloor = Math.max(Number(prior?.runFloor) || 0, Number(report.runId) || 0);
   const ts = now();
   const res = db.prepare("UPDATE team_jobs SET state = ?, last_report = ?, reported = 0, chat = COALESCE(chat, ?), changed = ? WHERE id = ? AND state = 'working'")
     .run(report.outcome === 'gone' ? 'closed' : 'reported', JSON.stringify(report), report.chat, ts, row.id);
@@ -353,12 +383,82 @@ function detectPersonMessage(master, state) {
   return true;
 }
 
-const newerRunsStmt = db.prepare(`SELECT id, conversation_id FROM runs
-  WHERE project_id = ? AND id > ? AND review_of IS NULL AND COALESCE(check_attempt, 0) = 0 AND status != 'skipped'
-  ORDER BY id DESC LIMIT 1`);
+const directPersonRunStmt = db.prepare(`SELECT id, conversation_id FROM runs
+  WHERE project_id = ? AND conversation_id = ? AND id > ? AND trigger = 'chat' AND started_by_kind IN ${PERSON_KINDS_SQL}
+    AND review_of IS NULL AND COALESCE(check_attempt, 0) = 0 AND status != 'skipped'
+  ORDER BY id ASC LIMIT 1`);
 
 function parseSavedReport(text) {
   try { return text ? JSON.parse(text) : null; } catch { return null; }
+}
+
+/** Keeps an unsent report in the runtime's parked list before its row's last_report is cleared or replaced. */
+function parkUnsentReport(row) {
+  if (!row.last_report || Number(row.reported) !== 0 || !runtime) return;
+  const r = parseSavedReport(row.last_report);
+  if (!r) return;
+  runtime.parkedReports = Array.isArray(runtime.parkedReports) ? runtime.parkedReports : [];
+  runtime.parkedReports.push(r);
+}
+
+/** Remembers person queue items of open-job projects while they are still in chat_queue (sender and chat survive). */
+function rememberPersonQueue(projectId) {
+  if (!runtime || projectId == null) return;
+  const pid = Number(projectId);
+  if (!openJobOnProject.get(pid)) return;
+  runtime.personQueueFloor ??= {};
+  runtime.personInbox ??= {};
+  const hadFloor = runtime.personQueueFloor[pid] != null;
+  const floor = hadFloor ? Number(runtime.personQueueFloor[pid]) : 0;
+  let maxSeen = floor;
+  let dirty = !hadFloor;
+  for (const q of personQueueRowsStmt.all(pid)) {
+    if (Number(q.id) <= floor) continue;
+    const chat = q.new_conversation ? null : (q.conversation_id ?? rawProjectById.get(pid)?.conversation_id ?? null);
+    runtime.personInbox[String(q.id)] = { pid, chat };
+    maxSeen = Math.max(maxSeen, Number(q.id));
+    dirty = true;
+  }
+  if (maxSeen > Number(runtime.personQueueFloor[pid] ?? 0)) runtime.personQueueFloor[pid] = maxSeen;
+  if (dirty) saveRuntime();
+}
+
+function pruneTeamRuntime(state) {
+  let dirty = false;
+  state.followUps ??= {};
+  state.personInbox ??= {};
+  state.inflight ??= {};
+  for (const key of Object.keys(state.followUps)) {
+    const job = jobByIdStmt.get(Number(key));
+    if (!job || job.state === 'closed') { delete state.followUps[key]; dirty = true; }
+  }
+  for (const key of Object.keys(state.inflight)) {
+    if (sendingJobs.has(Number(key))) continue;
+    const job = jobByIdStmt.get(Number(key));
+    if (!job || job.state === 'closed') { delete state.inflight[key]; dirty = true; }
+  }
+  for (const key of Object.keys(state.personInbox)) {
+    const entry = state.personInbox[key];
+    if (!entry || !openJobOnProject.get(entry.pid) || (!queueRowExistsStmt.get(Number(key)) && !deliveryRowStmt.get(Number(key)))) {
+      delete state.personInbox[key];
+      dirty = true;
+    }
+  }
+  const keys = Object.keys(state.personInbox);
+  if (keys.length > 500) {
+    keys.sort((a, b) => Number(a) - Number(b));
+    for (const key of keys.slice(0, keys.length - 500)) { delete state.personInbox[key]; dirty = true; }
+  }
+  if (dirty) saveRuntime();
+}
+
+function interruptedStartReport(row) {
+  const text = `Subcrew restarted before the task for "${row.title}" could be sent to the agent. Nothing ran for this job and it is closed; start it again with team_start if it is still needed.`;
+  return {
+    projectId: row.project_id, chat: row.chat ?? null, runId: null, title: neutraliseAgentText(redact(row.title)),
+    outcome: 'failed', summary: 'failed before start (app restarted)', check: 'not_run', checkNote: null, review: null,
+    reviewNote: null, tests: null, pull: null, reply: text, answer: text, cut: false, changed_files: null, at: now(), runFloor: 0,
+  };
 }
 
 /** One synchronous pass over jobs, Master runs and queues. Never blocks on an agent. */
@@ -381,6 +481,8 @@ function sweep() {
       deliverBatch({ countWake: false });
     }
     releaseHeldFailedOnce(master, state);
+    for (const open of openJobsOfMaster.all(master.id)) rememberPersonQueue(open.project_id);
+    pruneTeamRuntime(state);
 
     for (const row of openJobsOfMaster.all(master.id)) {
       if (!rawProjectById.get(row.project_id)) {
@@ -399,23 +501,120 @@ function sweep() {
           row.chat = chat;
         }
       }
-      // An owner (or other person) writing to the team agent directly while its job is open gets reported too.
-      if (row.state === 'reported' && row.reported === 1 && row.ticket) {
-        const info = ticketInfoStmt.get(row.ticket);
-        const last = parseSavedReport(row.last_report);
-        const anchor = last?.runId ?? info?.run_id ?? 0;
-        const newer = newerRunsStmt.get(row.project_id, anchor);
-        if (newer) {
-          const t = rt.newTicket({ kind: 'message', projectId: row.project_id, runId: newer.id });
-          db.prepare("UPDATE team_jobs SET ticket = ?, state = 'working', last_report = NULL, reported = 0, chat = COALESCE(chat, ?), changed = ? WHERE id = ?")
-            .run(t.id, newer.conversation_id, now(), row.id);
-          row.ticket = t.id;
-          row.state = 'working';
-          row.last_report = null;
-          row.reported = 0;
+      // A send that this process did not live through (app restarted mid-send): finish or undo the reservation.
+      if (state.inflight[row.id] !== undefined && !sendingJobs.has(row.id)) {
+        const marker = state.inflight[row.id];
+        if (marker === 'new') {
+          const q = teamQueueItemStmt.get(row.project_id, String(row.id));
+          const r = q ? null : teamRunStmt.get(row.project_id, String(row.id));
+          if (q || r) {
+            transaction(() => {
+              const t = q
+                ? rt.newTicket({ kind: 'message', projectId: row.project_id, queueId: q.id })
+                : rt.newTicket({ kind: 'message', projectId: row.project_id, runId: r.id });
+              db.prepare('UPDATE team_jobs SET ticket = ?, changed = ? WHERE id = ?').run(t.id, now(), row.id);
+              delete state.inflight[row.id];
+              saveRuntime();
+            });
+            row.ticket = jobByIdStmt.get(row.id)?.ticket ?? row.ticket;
+          } else {
+            const rep = interruptedStartReport(row);
+            transaction(() => {
+              db.prepare("UPDATE team_jobs SET state = 'closed', last_report = ?, reported = 0, changed = ? WHERE id = ?")
+                .run(JSON.stringify(rep), now(), row.id);
+              delete state.inflight[row.id];
+              saveRuntime();
+            });
+            emit('team-changed', { projectId: master.id, masterProjectId: master.id });
+            continue;
+          }
+        } else {
+          const info = marker.ticket ? ticketInfoStmt.get(marker.ticket) : null;
+          const prevRunId = info?.run_id ?? null;
+          const prevQid = info?.queue_id ?? null;
+          const floor = Number(parseSavedReport(marker.last_report)?.runFloor) || 0;
+          const q = teamQueueItemStmt.get(row.project_id, String(row.id));
+          const r = teamRunStmt.get(row.project_id, String(row.id));
+          const newQ = q && q.id !== prevQid ? q : null;
+          const newR = r && r.id !== prevRunId && r.id > floor ? r : null;
+          if (newQ || newR) {
+            transaction(() => {
+              const t = newQ
+                ? rt.newTicket({ kind: 'message', projectId: row.project_id, queueId: newQ.id })
+                : rt.newTicket({ kind: 'message', projectId: row.project_id, runId: newR.id });
+              db.prepare("UPDATE team_jobs SET ticket = ?, state = 'working', changed = ? WHERE id = ?").run(t.id, now(), row.id);
+              delete state.inflight[row.id];
+              saveRuntime();
+            });
+            emit('team-changed', { projectId: master.id, masterProjectId: master.id });
+            continue;
+          }
+          transaction(() => {
+            db.prepare('UPDATE team_jobs SET state = ?, ticket = ?, last_report = ?, reported = ?, changed = ? WHERE id = ?')
+              .run(marker.state, marker.ticket ?? null, marker.last_report ?? null, marker.reported ?? 0, now(), row.id);
+            delete state.inflight[row.id];
+            saveRuntime();
+          });
+          emit('team-changed', { projectId: master.id, masterProjectId: master.id });
+          continue;
         }
       }
-      if (row.state === 'working' && row.ticket) recordAnswerIfFinal(row);
+      if (sendingJobs.has(row.id)) continue;
+      if (row.state === 'working') {
+        if (row.ticket) recordAnswerIfFinal(row);
+        continue;
+      }
+      // row.state === 'reported': next queued team_message follow-up, then a direct person message in the job's own chat.
+      if (state.followUps[row.id]?.length) {
+        const nextTid = state.followUps[row.id][0];
+        if (!ticketInfoStmt.get(nextTid)) {
+          state.followUps[row.id].shift();
+          if (!state.followUps[row.id].length) delete state.followUps[row.id];
+          saveRuntime();
+          continue;
+        }
+        transaction(() => {
+          parkUnsentReport(row);
+          db.prepare("UPDATE team_jobs SET ticket = ?, state = 'working', last_report = NULL, reported = 0, changed = ? WHERE id = ? AND state = 'reported'")
+            .run(nextTid, now(), row.id);
+          state.followUps[row.id].shift();
+          if (!state.followUps[row.id].length) delete state.followUps[row.id];
+          saveRuntime();
+        });
+        emit('team-changed', { projectId: row.master_project_id, masterProjectId: row.master_project_id });
+        continue;
+      }
+      if (row.chat != null) {
+        const inboxKey = Object.keys(state.personInbox ?? {})
+          .filter((k) => state.personInbox[k]?.pid === row.project_id && state.personInbox[k]?.chat === row.chat)
+          .sort((a, b) => Number(a) - Number(b))[0];
+        if (inboxKey) {
+          transaction(() => {
+            const t = rt.newTicket({ kind: 'message', projectId: row.project_id, queueId: Number(inboxKey) });
+            parkUnsentReport(row);
+            db.prepare("UPDATE team_jobs SET ticket = ?, state = 'working', last_report = NULL, reported = 0, changed = ? WHERE id = ? AND state = 'reported'")
+              .run(t.id, now(), row.id);
+            delete state.personInbox[inboxKey];
+            saveRuntime();
+          });
+          emit('team-changed', { projectId: row.master_project_id, masterProjectId: row.master_project_id });
+          continue;
+        }
+        const last = parseSavedReport(row.last_report);
+        const floor = Math.max(Number(last?.runFloor) || 0, Number(last?.runId) || 0);
+        const newer = directPersonRunStmt.get(row.project_id, row.chat, floor);
+        if (newer) {
+          transaction(() => {
+            const t = rt.newTicket({ kind: 'message', projectId: row.project_id, runId: newer.id });
+            parkUnsentReport(row);
+            db.prepare("UPDATE team_jobs SET ticket = ?, state = 'working', last_report = NULL, reported = 0, chat = COALESCE(chat, ?), changed = ? WHERE id = ? AND state = 'reported'")
+              .run(t.id, newer.conversation_id, now(), row.id);
+            saveRuntime();
+          });
+          emit('team-changed', { projectId: row.master_project_id, masterProjectId: row.master_project_id });
+          continue;
+        }
+      }
     }
 
     releaseHeldFailedOnce(master, state);
@@ -495,19 +694,36 @@ async function teamStartTool(args, master) {
       refuse(`All ${max} team places are busy right now; keep this job on your memory list and start it when a report frees a place.`);
     }
     const ts = now();
-    const ins = insertJobStmt.run(master.id, proj.id, title.slice(0, 200), ts, ts);
-    const jobId = Number(ins.lastInsertRowid);
+    const state = ensureRuntime(master);
+    const jobId = transaction(() => {
+      const ins = insertJobStmt.run(master.id, proj.id, title.slice(0, 200), ts, ts);
+      const id = Number(ins.lastInsertRowid);
+      state.inflight[id] = 'new';
+      saveRuntime();
+      return id;
+    }, 'IMMEDIATE');
+    sendingJobs.add(jobId);
     let ticket;
     try {
       ticket = await rt.sendMessageTicket(proj, { message: task, new_chat: newChat }, {
         ...rt, attribution: { kind: 'team', name: 'Team', id: String(jobId) },
       });
     } catch (err) {
-      db.prepare('DELETE FROM team_jobs WHERE id = ?').run(jobId);
+      transaction(() => {
+        db.prepare('DELETE FROM team_jobs WHERE id = ?').run(jobId);
+        delete state.inflight[jobId];
+        saveRuntime();
+      });
       throw new Error(oneLine(redact(err?.message ?? String(err)), 400) || 'The message could not be sent to that project right now.');
+    } finally {
+      sendingJobs.delete(jobId);
     }
     const chat = ticket.runId ? runConversationStmt.get(ticket.runId)?.conversation_id ?? null : null;
-    db.prepare('UPDATE team_jobs SET ticket = ?, chat = ?, changed = ? WHERE id = ?').run(ticket.id, chat, now(), jobId);
+    transaction(() => {
+      db.prepare('UPDATE team_jobs SET ticket = ?, chat = ?, changed = ? WHERE id = ?').run(ticket.id, chat, now(), jobId);
+      delete state.inflight[jobId];
+      saveRuntime();
+    });
     emit('team-changed', { projectId: master.id, masterProjectId: master.id });
     return { started: true, job: jobId, project: proj.id, project_id: proj.id, chat, title: redact(title), state: 'working' };
   };
@@ -622,23 +838,53 @@ async function teamMessageTool(args, master) {
   if (job.state !== 'working' && workingCountStmt.get(master.id).n >= max) {
     refuse(`All ${max} team places are busy right now; keep this follow-up on your memory list and send it when a place is free.`);
   }
-  // Reserve the place before the await; sweep never sees a half-sent ticket or a stale unsent report on this row.
-  db.prepare("UPDATE team_jobs SET state = 'working', ticket = NULL, last_report = NULL, reported = 0, changed = ? WHERE id = ?")
-    .run(now(), job.id);
+  // Reserve the place before the await; keep the old ticket and report in place and put the state back if sending fails.
+  const state = ensureRuntime(master);
+  transaction(() => {
+    state.inflight[job.id] = { state: job.state, ticket: job.ticket ?? null, last_report: job.last_report ?? null, reported: job.reported ?? 0 };
+    db.prepare("UPDATE team_jobs SET state = 'working', changed = ? WHERE id = ?").run(now(), job.id);
+    saveRuntime();
+  }, 'IMMEDIATE');
+  sendingJobs.add(job.id);
   let ticket;
   try {
     ticket = await rt.sendMessageTicket(proj, { message: text, new_chat: false, conversation_id: job.chat ?? null }, {
       ...rt, attribution: { kind: 'team', name: 'Team', id: String(job.id) },
     });
   } catch (err) {
-    db.prepare('UPDATE team_jobs SET state = ?, ticket = ?, last_report = ?, reported = ?, changed = ? WHERE id = ?')
-      .run(job.state, job.ticket ?? null, job.last_report ?? null, job.reported ?? 0, now(), job.id);
+    transaction(() => {
+      db.prepare("UPDATE team_jobs SET state = ?, changed = ? WHERE id = ? AND state = 'working'").run(job.state, now(), job.id);
+      delete state.inflight[job.id];
+      saveRuntime();
+    });
     emit('team-changed', { projectId: master.id, masterProjectId: master.id });
     throw new Error(oneLine(redact(err?.message ?? String(err)), 400) || 'The message could not be sent right now.');
+  } finally {
+    sendingJobs.delete(job.id);
   }
-  const chat = job.chat ?? (ticket.runId ? runConversationStmt.get(ticket.runId)?.conversation_id ?? null : null);
-  db.prepare("UPDATE team_jobs SET ticket = ?, chat = ?, state = 'working', last_report = NULL, reported = 0, changed = ? WHERE id = ?")
-    .run(ticket.id, chat, now(), job.id);
+  const fresh = jobByIdStmt.get(job.id) ?? job;
+  const chat = fresh.chat ?? job.chat ?? (ticket.runId ? runConversationStmt.get(ticket.runId)?.conversation_id ?? null : null);
+  if (fresh.state === 'closed') {
+    transaction(() => { delete state.inflight[job.id]; saveRuntime(); });
+    emit('team-changed', { projectId: master.id, masterProjectId: master.id });
+    return { sent: true, job: job.id, project: job.project_id, project_id: job.project_id, chat, state: 'closed' };
+  }
+  if (job.state === 'working') {
+    // Keep following the current ticket so its in-progress answer is still reported; follow this up right after it.
+    transaction(() => {
+      state.followUps[job.id] = [...(state.followUps[job.id] ?? []), ticket.id];
+      delete state.inflight[job.id];
+      saveRuntime();
+    });
+  } else {
+    transaction(() => {
+      parkUnsentReport(fresh);
+      db.prepare("UPDATE team_jobs SET ticket = ?, chat = ?, state = 'working', last_report = NULL, reported = 0, changed = ? WHERE id = ?")
+        .run(ticket.id, chat, now(), job.id);
+      delete state.inflight[job.id];
+      saveRuntime();
+    });
+  }
   emit('team-changed', { projectId: master.id, masterProjectId: master.id });
   return { sent: true, job: job.id, project: job.project_id, project_id: job.project_id, chat, state: 'working' };
 }
@@ -805,9 +1051,10 @@ export function teamStopAll() {
     const masterStopped = rt.stopRun(master.id);
     let agentsStopped = 0;
     for (const row of openJobsOfMaster.all(master.id)) {
+      if (row.state !== 'working') continue; // working team agents only; unrelated owner work is never stopped
       const proj = getProject(row.project_id);
       if (!proj) continue;
-      const out = stopJobWork(row, proj, { anyChat: true });
+      const out = stopJobWork(row, proj, { anyChat: false });
       if (out.stopped || out.removed > 0) agentsStopped += 1;
     }
     emit('team-changed', { projectId: master.id, masterProjectId: master.id });
@@ -843,6 +1090,12 @@ const isOursEvent = (projectId) => {
 function onEvent(ev) {
   if (!rt || !ev) return;
   const { type, data } = ev;
+  if (type === 'chat-queued' && data?.projectId != null && runtime && openJobOnProject.get(Number(data.projectId))) {
+    // Runs synchronously inside queueChanged, before an immediate send can remove the row from chat_queue.
+    rememberPersonQueue(Number(data.projectId));
+    scheduleSweep();
+    return;
+  }
   if (type === 'run-updated' || type === 'chat-queued') {
     if (isOursEvent(data?.projectId)) scheduleSweep();
   } else if (type === 'projects-changed') {
@@ -878,4 +1131,5 @@ export function stopTeam() {
   flushTimer = null;
   sweepTimer = null;
   runtime = null;
+  sendingJobs.clear();
 }

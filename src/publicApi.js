@@ -402,6 +402,7 @@ export function mountPublicApi(app, helpers) {
   }));
   app.get('/api/v1/projects/:id/runs', wrap((req) => {
     const p = requireProject(req.params.id);
+    if (p.is_master && !ownerRequest(req)) throw httpError(404, 'Project not found');
     return db.prepare('SELECT * FROM runs WHERE project_id = ? AND review_of IS NULL ORDER BY id DESC LIMIT ?').all(p.id, runLimit(req.query.limit)).map((run) => runFacts(run, helpers));
   }));
   app.get('/api/v1/runs/:id', wrap((req) => {

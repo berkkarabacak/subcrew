@@ -66,6 +66,12 @@ export function parseTeamReports(text) {
   return out;
 }
 
+/** Collapsed report links for a user log entry: only actual report batches in the Master's chat, never ordinary messages. */
+export function teamReportLinksHtml(project, content) {
+  if (!project?.is_master || !String(content ?? '').trimStart().startsWith('<team-reports>')) return '';
+  return teamReportsHtml(content);
+}
+
 /** One collapsed line per report ("Report from <title>: …") that opens that agent's chat. */
 export function teamReportsHtml(textOrList) {
   const list = Array.isArray(textOrList) ? textOrList : parseTeamReports(textOrList);

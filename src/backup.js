@@ -111,7 +111,7 @@ const OTHER_SECRETS = {
 const NOT_INCLUDED = [
   'Picture jobs, their settings, references and pictures.',
   'Run history and conversations, and the daily activity history (it stays in app.db on this computer and in its daily copies).',
-  'Master jobs, reports and Master settings of this app (team_jobs and its runtime state stay in app.db, like Nodera work).',
+  'The Master project itself (set it up again with one button): it is left out of file backups so its memory and files are not in them; its jobs, reports (team_jobs) and runtime counters stay in app.db, like Nodera work. Only the team_max_working limit setting comes along.',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
   "The logins of ChatGPT (Codex CLI), OpenAI API, Kimi and Antigravity, the Claude, OpenRouter and OpenAI API keys, people's accounts, sign-in, invite and reset credentials, and the GitHub, Google and email keys of the web version.",
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
@@ -225,7 +225,7 @@ function projectFiles(folder) {
 
 /** What a backup would hold, for the Settings page before it is downloaded. */
 export function backupInfo({ withFiles = false } = {}) {
-  const projects = listProjects();
+  const projects = listProjects().filter((p) => !p.is_master);
   let fileBytes = 0;
   let fileCount = 0;
   const leftOut = [];
@@ -275,7 +275,7 @@ export const backupFileName = () => `Claude Agent Runner backup ${now().slice(0,
  * vanished while the ZIP was being written). Throws a plain message when the project files are too large together.
  */
 export function makeBackup({ withFiles = false } = {}) {
-  const projects = listProjects();
+  const projects = listProjects().filter((p) => !p.is_master);
   const listed = new Map(withFiles ? projects.map((p) => [p.id, projectFiles(p.folder)]) : []);
   const fileBytes = [...listed.values()].reduce((sum, f) => sum + f.bytes, 0);
   if (fileBytes > filesLimitBytes()) throw tooLarge(fileBytes);
