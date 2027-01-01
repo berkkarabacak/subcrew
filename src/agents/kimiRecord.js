@@ -17,7 +17,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { kimiUsageLimit } from './usageLimit.js';
-import { isInside } from '../paths.js';
 
 /** Kimi's home folder, as Kimi Code CLI chooses it: the account's own home, KIMI_CODE_HOME, or ~/.kimi-code. */
 export function kimiHomeDir(home) {
@@ -100,10 +99,10 @@ export function kimiContextWireFile(home, sessionId) {
     }
     if (!sessionDir) return null;
     const dir = path.resolve(kimiHome, sessionDir);
-    if (!isInside(dir, sessionsRoot)) return null;
     const file = path.join(dir, 'agents', 'main', 'wire.jsonl');
-    if (!isInside(file, sessionsRoot)) return null;
-    return file;
+    // Compared with links resolved. Not with isInside of ../paths.js: tests load this file before they choose a data folder.
+    const real = path.relative(fs.realpathSync.native(sessionsRoot), fs.realpathSync.native(file));
+    return real.startsWith('..') || path.isAbsolute(real) ? null : file;
   } catch {
     return null;
   }
