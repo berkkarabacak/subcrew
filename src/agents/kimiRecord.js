@@ -47,16 +47,18 @@ export function findKimiRecord(home, sessionId) {
 const CONTEXT_TAIL = 512 * 1024;
 const INDEX_TAIL = 2 * 1024 * 1024;
 
-/** The last `maxBytes` bytes of `file` as utf8 text (whole file when smaller), or null when it cannot be read. */
+/** The last `maxBytes` bytes of regular file `file` as utf8 text (whole file when smaller), or null. Never blocks on FIFOs. */
 function tailText(file, maxBytes) {
   let fd = null;
   try {
-    fd = fs.openSync(file, 'r');
-    const size = fs.fstatSync(fd).size;
-    const length = Math.min(size, maxBytes);
-    if (length <= 0) return '';
+    if (!fs.statSync(file).isFile()) return null;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (st.size <= 0) return '';
+    const length = Math.min(st.size, maxBytes);
     const buffer = Buffer.alloc(length);
-    const read = fs.readSync(fd, buffer, 0, length, size - length);
+    const read = fs.readSync(fd, buffer, 0, length, st.size - length);
     return buffer.toString('utf8', 0, read);
   } catch {
     return null;

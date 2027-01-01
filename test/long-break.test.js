@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   LONG_BREAK_LIMITS, LONG_BREAK_HANDOFF_LIMITS, freshStartAfterBreak, breakLengthText, freshBreakLogLine, longBreakHandoffText,
 } from '../src/longBreak.js';
+import { SHOWN_SYSTEM } from '../public/js/chat.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -73,9 +74,12 @@ test('setting off and excluded run kinds never get a long-break fresh start', ()
   }
 });
 
-test('quiet log line wording', () => {
+test('quiet log line wording and chat visibility (SHOWN_SYSTEM)', () => {
   assert.equal(breakLengthText(3 * HOUR), '3 hour');
   assert.equal(breakLengthText(45 * MIN), '45 minute');
+  assert.ok(SHOWN_SYSTEM.test(freshBreakLogLine(3 * HOUR)), 'chat SHOWN_SYSTEM renders the quiet line');
+  assert.ok(!/^Starting a fresh .*\((no previous session|a fresh session was requested)\)/.test(freshBreakLogLine(3 * HOUR)), 'not hidden by new-chat fresh filter');
+  assert.ok(!SHOWN_SYSTEM.test('Saving a restore point of the project folder…'), 'bookkeeping lines still hidden');
   assert.equal(
     freshBreakLogLine(3 * HOUR),
     "Fresh start after a 3 hour break, to save tokens. The agent has the latest messages and the project's memory."

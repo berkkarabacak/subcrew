@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { removeFolder } from './fixtures/remove-folder.mjs';
@@ -247,6 +247,33 @@ test('Kimi: never leaves the sessions folder, even via .. or symlinks, and never
   writeLines(wireIn(path.join(home, 'sessions', 'wd_rel', 's2')), [stepEnd(10, 20, 30)]);
   writeIndex(home, [{ sessionId: 's2', sessionDir: 'sessions/wd_rel/s2' }]);
   assert.equal(readKimiContextTokens(home, 's2'), 60);
+});
+
+test('Kimi: named pipes (FIFOs) without writers and directories never block or crash reading context', { timeout: 10_000 }, (t) => {
+  if (process.platform === 'win32') return t.skip('POSIX named pipes only');
+  // 1. session_index.jsonl itself is a FIFO with no writer.
+  const homeA = path.join(tmp, 'kimi-fifo-index');
+  fs.mkdirSync(homeA, { recursive: true });
+  execFileSync('mkfifo', [path.join(homeA, 'session_index.jsonl')]);
+  let t0 = Date.now();
+  assert.equal(readKimiContextTokens(homeA, sid), null);
+  assert.ok(Date.now() - t0 < 2_000, 'FIFO session_index did not block');
+
+  // 2. wire.jsonl is a FIFO with no writer, inside a valid sessionDir.
+  const homeB = path.join(tmp, 'kimi-fifo-wire');
+  const dirB = path.join(homeB, 'sessions', 'wd_x', sid);
+  fs.mkdirSync(path.dirname(wireIn(dirB)), { recursive: true });
+  execFileSync('mkfifo', [wireIn(dirB)]);
+  writeIndex(homeB, [{ sessionId: sid, sessionDir: dirB }]);
+  t0 = Date.now();
+  assert.equal(readKimiContextTokens(homeB, sid), null);
+  assert.ok(Date.now() - t0 < 2_000, 'FIFO wire.jsonl did not block');
+
+  // 3. wire.jsonl path is a directory: not a regular file -> null.
+  fs.rmSync(wireIn(dirB));
+  fs.mkdirSync(wireIn(dirB));
+  assert.equal(readKimiContextTokens(homeB, sid), null);
+  assert.equal(kimiContextTokensOfText(''), null);
 });
 
 test('a 1.11.1 database gains runs.context_tokens as NULL on old runs and passes integrity check', () => {

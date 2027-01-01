@@ -58,9 +58,9 @@ export function freshBreakLogLine(breakMs) {
 
 /**
  * Hand-over text for a long-break fresh start. `reply` is the agent's last final reply (given complete up to 6,000
- * characters); `messages` are older messages ({ type, content }) ordered NEWEST first: the latest are kept up to 14,000
- * characters in total, each cut at 2,000 characters, automatic check/review messages skipped, and put oldest first
- * before the last reply.
+ * characters); `messages` are the other recent messages ({ type, content }, not repeating the reply rows) ordered
+ * NEWEST first: the latest are kept up to 14,000 characters in total, each cut at 2,000 characters, automatic
+ * check/review messages skipped, and put oldest first before the last reply.
  */
 export function longBreakHandoffText({ reply = null, messages = [] } = {}) {
   const limits = LONG_BREAK_HANDOFF_LIMITS;

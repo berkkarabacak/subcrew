@@ -88,6 +88,12 @@ export function activeRunId(projectId) {
   return active.get(Number(projectId))?.runId ?? null;
 }
 
+/** Whether the project's active run (or just-started run `runId`) is a long-break fresh session. */
+export function isLongBreakFreshRun(projectId, runId = null) {
+  const ctx = active.get(Number(projectId));
+  return Boolean(ctx && ctx.longBreak && (runId == null || ctx.runId === Number(runId)));
+}
+
 export function activeRunCount() {
   return active.size;
 }
@@ -408,7 +414,6 @@ const initialRequest = db.prepare("SELECT content FROM run_logs WHERE run_id = ?
 const restartSource = db.prepare('SELECT restart_from, restart_seq FROM runs WHERE id = ?');
 const recordRunAccounts = db.prepare('UPDATE runs SET account_label = ? WHERE id = ?');
 const recordRunCost = db.prepare('UPDATE runs SET cost_usd = ? WHERE id = ?');
-const recordContextTokens = db.prepare('UPDATE runs SET context_tokens = ? WHERE id = ?');
 const addOpenRouterSpend = db.prepare(`INSERT INTO openrouter_spending(month, cost_usd) VALUES (?, ?)
   ON CONFLICT(month) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd`);
 const addOpenAiSpend = db.prepare(`INSERT INTO openai_spending(month, cost_usd) VALUES (?, ?)
@@ -427,10 +432,10 @@ const lastReplyRun = db.prepare(`SELECT r.id FROM runs r WHERE r.project_id = ? 
   AND r.review_of IS NULL AND r.id <> ? AND EXISTS (
     SELECT 1 FROM run_logs l WHERE l.run_id = r.id AND l.type = 'assistant' AND TRIM(l.content) <> ''
   ) ORDER BY r.id DESC LIMIT 1`);
-const turnReplyLines = db.prepare("SELECT seq, type, content FROM run_logs WHERE run_id = ? AND type IN ('assistant', 'tool') ORDER BY seq");
-const handoffBeforeReply = db.prepare(`SELECT l.type, SUBSTR(l.content, 1, 2000) AS content FROM run_logs l JOIN runs r ON r.id = l.run_id
+const turnReplyLines = db.prepare('SELECT seq, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
+const handoffBeforeReply = db.prepare(`SELECT l.run_id, l.seq, l.type, SUBSTR(l.content, 1, 2000) AS content FROM run_logs l JOIN runs r ON r.id = l.run_id
   WHERE r.project_id = ? AND r.conversation_id = ? AND r.review_of IS NULL
-    AND (r.id < ? OR (r.id = ? AND l.seq < ?)) AND (l.run_id <> ? OR l.seq <> ?)
+    AND (r.id < ? OR (r.id = ? AND l.seq <= ?))
     AND l.type IN ('user', 'assistant') AND TRIM(l.content) <> ''
   ORDER BY r.id DESC, l.seq DESC LIMIT 500`);
 
@@ -459,27 +464,47 @@ function handoffContext(projectId, ctx, requestSeq) {
 }
 
 /**
- * Hand-over for a fresh start after a long break: the agent's last final reply (complete up to 6,000 characters) and
- * before it the latest messages (up to 14,000 characters in total, each cut at 2,000). Reviewer runs and automatic
- * check/review messages are left out; the current request is already in the prompt above the hand-over.
+ * Hand-over for a fresh start after a long break: the agent's last final reply (complete up to 6,000 characters, from
+ * the last turn that gave a reply) and, before it, the latest messages before the current request (up to 14,000
+ * characters in total, each cut at 2,000, not repeating the reply's own lines). Reviewer runs and automatic check/review
+ * messages are left out. Messages from a later turn or run (such as an unanswered request) are kept too.
  */
 function longBreakHandoffContext(projectId, ctx, requestSeq) {
   const last = lastReplyRun.get(projectId, ctx.conversationId, ctx.runId);
   let reply = null;
-  let boundRunId = ctx.runId;
-  let boundSeq = requestSeq;
+  let lastRunId = null;
+  let replySeqs = null;
   if (last) {
+    // Turn boundaries: a new owner message or a result line starts a new turn (as in controlMcp's turnAfter).
     const rows = turnReplyLines.all(last.id);
-    const lastTool = rows.findLastIndex((l) => l.type === 'tool');
-    let finalRows = rows.slice(lastTool + 1).filter((l) => l.type === 'assistant');
-    if (!finalRows.length) finalRows = rows.filter((l) => l.type === 'assistant').slice(-1);
-    reply = finalRows.map((l) => l.content).join('\n\n').trim() || null;
-    if (finalRows.length) {
-      boundRunId = last.id;
-      boundSeq = finalRows[0].seq;
+    const turns = [];
+    let turn = [];
+    for (const row of rows) {
+      if (row.type === 'user' || row.type === 'result') {
+        if (turn.length) turns.push(turn);
+        turn = [];
+        continue;
+      }
+      turn.push(row);
+    }
+    if (turn.length) turns.push(turn);
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const part = turns[i];
+      const lastTool = part.findLastIndex((l) => l.type === 'tool');
+      let finalRows = part.slice(lastTool + 1).filter((l) => l.type === 'assistant');
+      if (!finalRows.length) finalRows = part.filter((l) => l.type === 'assistant').slice(-1);
+      const text = finalRows.map((l) => l.content).join('\n\n').trim();
+      if (text) {
+        reply = text;
+        lastRunId = last.id;
+        replySeqs = new Set(finalRows.map((l) => l.seq));
+        break;
+      }
     }
   }
-  const messages = handoffBeforeReply.all(projectId, ctx.conversationId, boundRunId, boundRunId, boundSeq, ctx.runId, requestSeq);
+  const beforeSeq = requestSeq > 0 ? requestSeq - 1 : Number.MAX_SAFE_INTEGER;
+  const messages = handoffBeforeReply.all(projectId, ctx.conversationId, ctx.runId, ctx.runId, beforeSeq)
+    .filter((m) => !(lastRunId != null && m.run_id === lastRunId && replySeqs.has(m.seq)));
   return longBreakHandoffText({ reply, messages });
 }
 
@@ -1352,19 +1377,9 @@ async function executeRun(project, runId, ctx, initialLog) {
     }
     if (ctx.review && summary) summary = summary.slice(0, REVIEW_ANSWER_LIMIT + 1);
 
-    db.prepare(
-      `UPDATE runs SET ended_at = ?, status = ?, session_id = ?, session_mode = ?, turns = ?, cost_usd = ?, duration_ms = ?,
-       summary = ?, changed_files = ?, memory_written = ?, error = ?, agent_note = ?, agent = ?, model = ?, effort = ?, github = ?,
-       check_status = ?, check_detail = ?, review_status = ?, review_detail = ? WHERE id = ?`
-    ).run(
-      check || review.planned ? null : now(), check || review.planned ? 'running' : status, sessionId, sessionMode, turns, cost == null || ['openrouter', 'openai'].includes(project.agent) ? cost : Math.round(cost * 10000) / 10000, Date.now() - startedMs,
-      summary ? redact(summary) : null, changedFiles ? JSON.stringify(changedFiles) : null,
-      JSON.stringify([...memoryWritten].sort()), error ? redact(error) : null, agentNote, project.agent, model ?? null, limits.effort ?? null,
-      github ? JSON.stringify(github) : null, check ? 'queued' : unresolved ? 'failed' : null, unresolved || null,
-      review.planned ? 'queued' : ctx.review ? null : ctx.reviewRepairOf ? ctx.inheritedReview.status : review.due ? 'not_run' : null, review.planned ? null : review.due ? review.reason ?? null : null, runId
-    );
-    // Total input of the session's last model call, saved per run for a later "fresh start after a long break"
-    // decision. Read from the last account's own home; any problem leaves NULL and never fails the run.
+    // Total input of the session's last model call, read BEFORE the run is marked finished. Nothing awaits between the
+    // final update below, finishRunActivity and setProjectFields, so no caller sees a finished run missing its context,
+    // timing or project session, and a restart never skips recovery of a run whose session was not saved to the project.
     let contextTokens = null;
     try {
       const contextSession = sessionId ?? runSession.get(runId)?.session_id;
@@ -1376,7 +1391,18 @@ async function executeRun(project, runId, ctx, initialLog) {
     } catch {
       contextTokens = null;
     }
-    recordContextTokens.run(contextTokens, runId);
+    db.prepare(
+      `UPDATE runs SET ended_at = ?, status = ?, session_id = ?, session_mode = ?, turns = ?, cost_usd = ?, duration_ms = ?,
+       summary = ?, changed_files = ?, memory_written = ?, error = ?, agent_note = ?, agent = ?, model = ?, effort = ?, github = ?,
+       check_status = ?, check_detail = ?, review_status = ?, review_detail = ?, context_tokens = ? WHERE id = ?`
+    ).run(
+      check || review.planned ? null : now(), check || review.planned ? 'running' : status, sessionId, sessionMode, turns, cost == null || ['openrouter', 'openai'].includes(project.agent) ? cost : Math.round(cost * 10000) / 10000, Date.now() - startedMs,
+      summary ? redact(summary) : null, changedFiles ? JSON.stringify(changedFiles) : null,
+      JSON.stringify([...memoryWritten].sort()), error ? redact(error) : null, agentNote, project.agent, model ?? null, limits.effort ?? null,
+      github ? JSON.stringify(github) : null, check ? 'queued' : unresolved ? 'failed' : null, unresolved || null,
+      review.planned ? 'queued' : ctx.review ? null : ctx.reviewRepairOf ? ctx.inheritedReview.status : review.due ? 'not_run' : null, review.planned ? null : review.due ? review.reason ?? null : null,
+      contextTokens, runId
+    );
     // feat/activity-log: timing parts, tokens and why the run ended, in the activity log's own update.
     finishRunActivity(runId, {
       steps, startedMs, projectId, agent: project.agent, keepSession: Boolean(sessionId && sessionWorked),

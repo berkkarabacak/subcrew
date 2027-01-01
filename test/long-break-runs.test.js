@@ -598,6 +598,7 @@ test('send_message reuse hint (chatHint) stops calling a freshly long-break-star
   db.prepare('UPDATE runs SET context_tokens = 150000 WHERE project_id = ? AND session_id = ?').run(p.id, r1.session_id);
   ageSession(p.id, r1.session_id, 3 * HOUR);
   const freshTicket = await sendMessageTicket(getProject(p.id), { message: '[fake:answer] long break ticket' }, helpers);
+  assert.equal(freshTicket.hint, undefined, 'the message that triggers a long-break fresh start gets no old large-chat hint');
   await waitIdle(p.id);
   const lr = runRow(freshTicket.runId);
   assert.equal(lr.session_mode, 'fresh (long break)');
@@ -610,6 +611,125 @@ test('send_message reuse hint (chatHint) stops calling a freshly long-break-star
   } finally {
     await waitIdle(p.id);
   }
+});
+
+test('multi-turn run without tool calls: last reply is only the last turn, and the intervening exchange stays in hand-over', async () => {
+  const p = newProject('kimi');
+  const started = startRun(p.id, 'chat', { message: '[fake:wait=1200] [fake:echo] TURN_ONE_ALPHA' });
+  assert.equal(started.status, 'running');
+  await writeContextForRun('kimi', started.runId, usageEntries('kimi', 150_000));
+  const queued = sendMessage(p.id, '[fake:echo] TURN_TWO_BETA');
+  assert.equal(queued.queued, true);
+  await waitIdle(p.id);
+
+  const r1 = runRow(started.runId);
+  assert.equal(r1.status, 'success', r1.error);
+  assert.equal(r1.context_tokens, 150_000);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE project_id = ?').get(p.id).n, 1, 'both turns ran in one run');
+  const users = r1.logs.filter((l) => l.type === 'user').map((l) => l.content);
+  assert.ok(users.some((u) => u.includes('TURN_ONE_ALPHA')) && users.some((u) => u.includes('TURN_TWO_BETA')));
+  const lastAssistant = r1.logs.filter((l) => l.type === 'assistant').at(-1).content;
+  assert.ok(lastAssistant.includes('TURN_TWO_BETA'), lastAssistant);
+
+  ageSession(p.id, r1.session_id, 3 * HOUR);
+  const r2 = await runAndWait(p, { message: '[fake:answer] after multi-turn run' });
+  assert.equal(r2.session_mode, 'fresh (long break)');
+  const prompt = promptOf(r2);
+  const replySection = prompt.split("Agent's last final reply:\n\n")[1].trimEnd();
+  assert.equal(replySection, lastAssistant, 'last final reply is only turn 2 answer, not turn 1 + turn 2 merged');
+  const handoff = prompt.slice(prompt.indexOf('# Fresh start after a long break'));
+  assert.match(handoff, /Owner: [^\n]*TURN_ONE_ALPHA/, 'turn 1 owner message in recent messages');
+  assert.match(handoff, /Agent: [^\n]*TURN_ONE_ALPHA/, 'turn 1 agent answer in recent messages');
+  assert.match(handoff, /Owner: [^\n]*TURN_TWO_BETA/, 'intervening turn 2 owner message before last reply is kept');
+});
+
+test('run that did tools and hit its limit without a final reply: latest owner request still reaches keep-going hand-over', async () => {
+  const p = newProject('kimi');
+  const r1 = await runAndWait(p, { message: '[fake:echo] EARLIER_FINAL_REPLY', usages: usageEntries('kimi', 150_000) });
+  assert.equal(r1.status, 'success');
+  const ts = new Date().toISOString();
+  const oldTs = new Date(Date.now() - 3 * HOUR).toISOString();
+  const failedId = Number(db.prepare(`INSERT INTO runs(project_id, trigger, started_at, ended_at, status, error, session_id, session_mode, conversation_id, agent, turns, context_tokens)
+    VALUES (?, 'chat', ?, ?, 'limit_reached', 'Step limit reached (2 steps).', ?, 'resumed', ?, 'kimi', 2, 150000)`)
+    .run(p.id, oldTs, oldTs, r1.session_id, r1.conversation_id).lastInsertRowid);
+  const ins = db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, ?, ?, ?, ?)');
+  ins.run(failedId, 1, ts, 'user', 'UNANSWERED_OWNER_TASK_XYZ');
+  ins.run(failedId, 2, ts, 'tool', 'Read index.html');
+  ins.run(failedId, 3, ts, 'tool', 'npm test');
+
+  const r2 = await runAndWait(p, { trigger: 'continue', message: null });
+  assert.equal(r2.session_mode, 'fresh (long break)');
+  const prompt = promptOf(r2);
+  const handoff = prompt.slice(prompt.indexOf('# Fresh start after a long break'));
+  assert.ok(handoff.includes('UNANSWERED_OWNER_TASK_XYZ'), 'unanswered owner request from the limited run is in hand-over');
+  assert.ok(handoff.includes('EARLIER_FINAL_REPLY'), 'previous final reply still present');
+});
+
+test('long break then account switch on usage limit: replacement account gets the preceding exchange from this run', async (t) => {
+  setSetting('switch_accounts_on_limit', true);
+  const extra = addAccount('codex', 'Work lb-switch');
+  t.after(() => {
+    setSetting('switch_accounts_on_limit', false);
+    db.prepare("UPDATE agent_accounts SET rest_until = NULL, reset_known = 0 WHERE agent = 'codex'").run();
+    db.prepare('DELETE FROM agent_accounts WHERE id = ?').run(extra.id);
+  });
+
+  const p = newProject('codex');
+  const r1 = await runAndWait(p, { message: '[fake:wait=1200] initial build without markers', usages: usageEntries('codex', 150_000) });
+  assert.equal(r1.context_tokens, 150_000);
+  ageSession(p.id, r1.session_id, 3 * HOUR);
+
+  const startsFile = path.join(process.env.FAKE_CODEX_STATE, 'codex-starts.jsonl');
+  const beforeLines = fs.existsSync(startsFile) ? fs.readFileSync(startsFile, 'utf8').split('\n').filter(Boolean).length : 0;
+
+  const start = startRun(p.id, 'chat', { message: '[fake:wait=700] [fake:echo] FIRST_EXCHANGE_BLUE' });
+  assert.equal(start.status, 'running');
+  const followUp = '[fake:main-quota] [fake:answer] FOLLOW_UP_AFTER_LIMIT';
+  await sleep(150);
+  assert.equal(sendMessage(p.id, followUp).queued, true);
+  await waitIdle(p.id);
+
+  const r2 = runRow(start.runId);
+  assert.equal(r2.status, 'success', r2.error);
+  assert.equal(r2.session_account_id, extra.id, 'finished on the replacement account');
+  assert.equal(r2.conversation_id, r1.conversation_id);
+  assert.equal(r2.session_mode.startsWith('fresh'), true);
+  assert.equal(longBreakLines(r2).length, 1, 'long-break quiet line logged only once');
+
+  const newStarts = fs.readFileSync(startsFile, 'utf8').split('\n').filter(Boolean).slice(beforeLines).map((l) => JSON.parse(l));
+  const switchExec = newStarts.filter((s) => s.command === 'exec' && s.codexHome === extraAccountHome(extra))[0];
+  assert.ok(switchExec, 'replacement account ran an exec');
+  assert.equal(switchExec.resume, null, 'replacement account started a fresh session');
+  assert.match(switchExec.prompt, /Owner: [^\n]*FIRST_EXCHANGE_BLUE/, 'owner first message given to replacement account');
+  assert.match(switchExec.prompt, /Agent: [^\n]*FIRST_EXCHANGE_BLUE/, 'account A answer before limit given to replacement account');
+  assert.equal(switchExec.prompt.split('FOLLOW_UP_AFTER_LIMIT').length - 1, 1, 'current follow-up in prompt once, not duplicated');
+});
+
+test('run row is never observed finished before context, activity end reason and project session are saved', async () => {
+  const p = newProject('codex');
+  const started = startRun(p.id, 'chat', { message: '[fake:wait=1200] [fake:echo] Poll finish check' });
+  assert.equal(started.status, 'running');
+  await writeContextForRun('codex', started.runId, [40_000, 150_000]);
+
+  let observed = null;
+  const timer = setInterval(() => {
+    if (observed) return;
+    const r = db.prepare('SELECT status, session_id, context_tokens, end_reason FROM runs WHERE id = ?').get(started.runId);
+    if (r && r.status !== 'running') observed = { ...r, projSession: getProject(p.id).session_id };
+  }, 1);
+  try {
+    await waitIdle(p.id);
+  } finally {
+    clearInterval(timer);
+  }
+  const finalRow = runRow(started.runId);
+  assert.equal(finalRow.status, 'success', finalRow.error);
+  assert.equal(finalRow.context_tokens, 150_000);
+  assert.equal(getProject(p.id).session_id, finalRow.session_id);
+  assert.ok(observed, '1ms poller observed the run leaving running status');
+  assert.equal(observed.context_tokens, 150_000, 'context_tokens already saved when status first became non-running');
+  assert.equal(observed.projSession, finalRow.session_id, 'project.session_id already points to new session');
+  assert.ok(observed.end_reason != null, 'end_reason already written when status first became non-running');
 });
 
 test('public API runFacts, MCP get_conversation and startRun return shape stay unchanged when context_tokens is set', async () => {

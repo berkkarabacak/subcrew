@@ -21,7 +21,7 @@ import { AGENTS, listProjects, getProject, setProjectFields, isSubscription, KIM
 import { parseRepo } from './github.js';
 import {
   sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue,
-  queueDelivery, restartedRun, restartRequest, MAX_MESSAGE_LENGTH, projectFolderBusy,
+  queueDelivery, restartedRun, restartRequest, MAX_MESSAGE_LENGTH, projectFolderBusy, isLongBreakFreshRun,
 } from './runner.js';
 import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
 import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath, parseProgress } from './memory.js';
@@ -359,7 +359,7 @@ export async function sendMessageTicket(p, { message, new_chat, from }, helpers)
   if (r.status === 'skipped') throw new Error(`The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
   console.log(`Claude Code sent a message to the project "${p.name}"${r.queued ? ' (it waits in the queue)' : ''}.`);
   const ticket = newTicket(r.queued ? { kind: 'message', projectId: p.id, queueId: r.item.id } : { kind: 'message', projectId: p.id, runId: r.runId });
-  if (hint && !r.queued) ticket.hint = hint;
+  if (hint && !r.queued && !isLongBreakFreshRun(p.id, r.runId)) ticket.hint = hint;
   return ticket;
 }
 
