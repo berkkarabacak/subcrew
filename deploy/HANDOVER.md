@@ -71,7 +71,7 @@ Then hand over to the owner (section 6) and send the report (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/subcrew.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.14.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.14.1"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
@@ -392,7 +392,8 @@ checks (the "CI" workflow) is brought to this server by itself.
     newer version runs again, it stops and deletes those of removed people on their next use. Under Settings → Claude
     Code, remove any that say "Who made it is not known" and that nobody recognises.
 - **Changing a setting:** run `deploy/run.sh` with it, for example `CPUS=2 MEMORY=3g /opt/agent-runner/deploy/run.sh`;
-  it is saved for later runs. A new address: `DOMAIN=new.example.com /opt/agent-runner/deploy/run.sh`, then HTTPS for
+  it is saved for later runs. To take one out again, delete its line in `/etc/agent-runner/run.env` and run
+  `deploy/run.sh`. A new address: `DOMAIN=new.example.com /opt/agent-runner/deploy/run.sh`, then HTTPS for
   it (section 5).
 
 ### Automatic agent updates
@@ -639,6 +640,7 @@ the saved one.
 | `CPUS`, `MEMORY` | `1`, `1536m` | The container's limits. On a server of its own, raise them, for example `CPUS=2 MEMORY=3g`. |
 | `TZ_NAME` | `Europe/Istanbul` | The time zone of the log. Schedules use each project's own time zone. |
 | `NETWORK` | none | Also join this Docker network (section 5c). |
+| `LOCAL_SITES` | none | Other sites on this same server that the app calls, such as `nodera.example.com`, with commas between several. Needed where the server can't open its own public address from a container. The app then goes straight to the server's own web server, and HTTPS is checked as before. Needs Docker 20.10 or newer. |
 
 - `deploy/https.sh`: `EMAIL` (optional, for expiry notices); `TLS=internal` gives a self-signed test certificate, for
   tests only.
