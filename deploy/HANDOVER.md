@@ -71,7 +71,7 @@ Then hand over to the owner (section 6) and send the report (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/subcrew.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.12.2"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.13.1"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
@@ -254,6 +254,9 @@ cd /opt/agent-runner && git pull && deploy/run.sh
   The database gains `runs.context_tokens` automatically; old runs have NULL and resume as before until a new run finishes.
   The switch **Fresh start after a long break** under Settings → Runs and limits is on by default, owner-only and in backups;
   an older backup without it keeps the current setting.
+- Since 1.13.0, [Nodera](../docs/nodera.md) can be connected. Without it nothing changes and nothing is called. The database gains
+  `nodera_work`, `nodera_chats`, `nodera_projects`, `chat_queue.conversation_id` and `runs.session_usage_json` automatically, and
+  an older version can still open it.
 - An MCP client whose connection was cut can call `wait_for_reply` again with the same ticket. If a backup restore was
   interrupted, upload that backup again.
 
@@ -428,6 +431,7 @@ bot commit missing a successful deployment. A failed real agent check restores t
 | Choose the main-Owner password, signs everybody out | `docker exec -it agent-runner node src/cli.js set-password` |
 | List people, email and last sign-in (never hashes) | `docker exec agent-runner node src/cli.js people` |
 | Make an existing account an Owner, for recovery | `docker exec agent-runner node src/cli.js make-owner <email>` |
+| Connect Nodera | `docker exec -i agent-runner node src/cli.js connect-nodera https://nodera.example.com < key.txt`. The key comes from Nodera. See [the guide](../docs/nodera.md). |
 | Kimi signed out | Settings → Kimi → **Sign in** |
 | ChatGPT signed out | Settings → ChatGPT → **Sign in** |
 | Antigravity signed out | Settings → Antigravity → **Sign in** |

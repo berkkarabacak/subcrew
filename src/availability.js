@@ -15,7 +15,7 @@ import { peekAntigravityStatus, antigravityStatusAge } from './agents/antigravit
 import { checkOpenRouterKey } from './openrouterApi.js';
 import { checkOpenAiKey } from './openaiApi.js';
 import { redact } from './redact.js';
-import { STAND_IN_AGENTS, HELD_WAITING_PREFIX, parseStandInOrder, localWhen, untilText, outageText, outWords } from '../public/js/availability.js';
+import { STAND_IN_AGENTS, PAID_AGENTS, HELD_WAITING_PREFIX, parseStandInOrder, localWhen, untilText, outageText, outWords } from '../public/js/availability.js';
 import { LEVELS } from '../public/js/taskLevels.js';
 
 // The time words and the start of a waiting message's held_reason are shared with the pages (public/js/availability.js).
@@ -232,6 +232,8 @@ export function refreshStaleStatuses(now = Date.now()) {
 
 // ---------- Who takes the work ----------
 
+const doesNoderaWork = db.prepare('SELECT 1 FROM nodera_projects WHERE project_id = ? LIMIT 1');
+
 /**
  * Another agent for `project`'s new work: { agent, model, effort }, or null. First its task level's agent and backup
  * (if it was made from a level), then the owner's order (Settings → Task levels). Never its own agent or the one it
@@ -239,6 +241,8 @@ export function refreshStaleStatuses(now = Date.now()) {
  */
 export function pickStandIn(project, now = Date.now()) {
   const own = project.home_agent || project.agent;
+  // Work from Nodera goes to the subscriptions only, until the owner allows more (Settings → Nodera).
+  const free = Boolean(project.id && doesNoderaWork.get(project.id)) && !getSetting('nodera_paid_agents');
   const candidates = [];
   if (LEVELS.includes(project.task_level)) {
     const level = getTaskLevels()[project.task_level];
@@ -248,6 +252,7 @@ export function pickStandIn(project, now = Date.now()) {
   for (const agent of parseStandInOrder(getSetting('stand_in_order'))) candidates.push({ agent, model: null, effort: null });
   for (const candidate of candidates) {
     if (candidate.agent === own || candidate.agent === project.agent) continue;
+    if (free && PAID_AGENTS.includes(candidate.agent)) continue;
     if (!agentCandidateReady(candidate.agent, now)) continue;
     return { agent: candidate.agent, model: candidate.model, effort: effortFor(candidate.agent, candidate.effort) };
   }

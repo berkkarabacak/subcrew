@@ -24,7 +24,7 @@ function ids(html) {
 test('every settings menu item renders a titled page in the shared order', () => {
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
-    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'claude-code', 'picture-jobs',
+    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'nodera', 'claude-code', 'picture-jobs',
     'people', 'account', 'alerts', 'sign-in', 'web-address', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
@@ -36,7 +36,7 @@ test('every settings menu item renders a titled page in the shared order', () =>
     assert.doesNotMatch(html, /Save settings/);
   }
   for (const context of [owner, desktop, member, web]) {
-    assert.equal(settingsAvailable(SETTINGS_PAGES['picture-jobs'], context), context === owner || context === desktop);
+    for (const page of ['picture-jobs', 'nodera']) assert.equal(settingsAvailable(SETTINGS_PAGES[page], context), context === owner || context === desktop);
   }
   assert.equal(settingsAvailable(SETTINGS_PAGES['web-address'], desktop), false);
   assert.equal(settingsAvailable(SETTINGS_PAGES.move, web), false);

@@ -288,7 +288,7 @@ function standInFacts(p, run, note) {
 const insertTicket = db.prepare('INSERT INTO mcp_tickets (id, kind, project_id, run_id, queue_id) VALUES (?, ?, ?, ?, ?)');
 const getTicket = db.prepare('SELECT id, kind, project_id AS projectId, run_id AS runId, queue_id AS queueId FROM mcp_tickets WHERE id = ?');
 
-function newTicket({ kind, projectId, runId = null, queueId = null }) {
+export function newTicket({ kind, projectId, runId = null, queueId = null }) {
   const id = `t_${crypto.randomBytes(16).toString('hex')}`;
   insertTicket.run(id, kind, projectId, runId, queueId);
   return { id, kind, projectId, runId, queueId };
@@ -357,15 +357,16 @@ function handoverFrom(from) {
   return `<handover from="${chat ? 'chat' : 'project'}:${id}">\n${note}\n</handover>\n\n`;
 }
 
-export async function sendMessageTicket(p, { message, new_chat, from }, helpers) {
+/** `conversation_id`: an earlier chat of the project that the message goes on in. */
+export async function sendMessageTicket(p, { message, new_chat, from, conversation_id = null }, helpers) {
   const text = message.trim();
   if (!text) throw new Error('The message is empty.');
   // Starting the agent needs it to be ready; a message that only joins the queue does not.
   if (!activeRunId(p.id) && !pausedSince()) await helpers.ensureAgentReady(p);
   const hint = !new_chat && chatHint(p);
-  const r = sendMessage(p.id, text, { newConversation: Boolean(new_chat), attribution: helpers.attribution, handover: handoverFrom(from) });
+  const r = sendMessage(p.id, text, { newConversation: Boolean(new_chat), conversationId: conversation_id, attribution: helpers.attribution, handover: handoverFrom(from) });
   if (r.status === 'skipped') throw new Error(`The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
-  console.log(`Claude Code sent a message to the project "${p.name}"${r.queued ? ' (it waits in the queue)' : ''}.`);
+  console.log(`${helpers.attribution?.kind === 'nodera' ? 'Nodera' : 'Claude Code'} sent a message to the project "${p.name}"${r.queued ? ' (it waits in the queue)' : ''}.`);
   const ticket = newTicket(r.queued ? { kind: 'message', projectId: p.id, queueId: r.item.id } : { kind: 'message', projectId: p.id, runId: r.runId });
   if (hint && !r.queued && !isLongBreakFreshRun(p.id, r.runId)) ticket.hint = hint;
   return ticket;
@@ -546,6 +547,12 @@ function checkTicket(t, helpers, detail) {
     ...forLater,
     note: [byOther.note, forLater.note].filter(Boolean).join(' ') || undefined,
   });
+}
+
+/** Where the message behind a ticket stands now, for a part of the app that looks by itself (src/nodera.js). */
+export function messageState(ticket, helpers) {
+  const t = getTicket.get(ticket);
+  return t ? checkTicket(t, helpers, true) : { state: 'final', data: { status: 'unknown' } };
 }
 
 /**

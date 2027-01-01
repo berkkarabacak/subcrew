@@ -18,6 +18,7 @@ import { availabilityBoxHtml, wireAvailability, wireStandInOrder } from './avail
 import { accountPage, peoplePage, wireAccount, wirePeople } from './people.js';
 // Sign-in and accounts, part 4.
 import { signInSettingsPage, wireSignInSettings } from './signinSettings.js';
+import { noderaPage, wireNoderaSettings } from './noderaSettings.js';
 
 const button = (id, label, style = '') =>
   `<button type="button" id="${id}"${style ? ` class="${style}"` : ''}>${esc(label)}</button>`;
@@ -531,6 +532,7 @@ const pages = {
   openai: (context) => paidAgentPage('openai', context),
   openrouter: (context) => paidAgentPage('openrouter', context),
   github: githubPage,
+  nodera: noderaPage,
   'picture-jobs': picturesPage,
   'claude-code': claudeCodePage,
   people: peoplePage,
@@ -584,6 +586,7 @@ export function wireSettingsPage(root, page, context) {
     }
   }
   if (page === 'alerts') wireAlerts(root);
+  if (page === 'nodera') wireNoderaSettings(root);
   if (page === 'picture-jobs') wirePictures(root);
   if (page === 'github') wireGitHubToken(root, { masked: settings.github_token_masked, onChange: refresh });
   if (page === 'claude-code') {

@@ -22,6 +22,8 @@ The fresh session keeps `conversation_id` through `pickConversation` (so its Git
 
 Messages sent during a run go into `chat_queue`. The `onTurnEnd` hook delivers one per turn. Subscription agents count steps per turn. New chats and anything still waiting start after the run. After Stop, failure or app shutdown, the owner can release held messages with `POST /api/projects/:id/queue[/:qid]/send`.
 
+A message can name an earlier chat (`conversationId` of `sendMessage`, `chat_queue.conversation_id`). Its run continues that chat with the chat's own agent session, and `openChat` in `src/runner.js` puts that session back in `projects.session_id`. If the agent changed or its session is gone, the run starts fresh in the same chat with a hand-over. A chat deleted meanwhile becomes a new one. Messages for another chat are never handed to a running session.
+
 ## Stuck agents
 
 Every log entry, SDK message and Kimi update showing work calls `ctx.touch()`. After `stuck_minutes` without activity, `src/stuck.js` stops the run like Stop and records `limit_reached`. It also watches tool calls and results. A block of up to four identical steps repeated `loop_repeats` times stops the run.
@@ -64,3 +66,27 @@ Each calculation rebuilds the day from `runs`, `run_steps` and `app_events`. Day
 Before deletion the app saves project days. It leaves complete days alone and adds only that project for missing days. Rows marked `deleted` use the negative project ID so restored IDs have separate history. Stored `busy_spans` preserve the day's combined busy time.
 
 Use `GET /api/activity` with step labels, `GET /api/v1/activity` without labels, or the MCP tool `activity`. Choose today or 7, 30 or 90 days. The report's `availability` uses `agentOutages`, current `availabilityFacts` and hours unavailable from `agent_events`. It tracks periods when all current accounts rested, credit holds and monthly caps. Events `available_again` and `turned_on` can end these periods early. See `test/daily-stats.test.js`.
+
+## Work from Nodera
+
+[Nodera](nodera.md) gives items to the agents. `src/nodera.js` asks for them, `src/noderaWork.js` turns each into a project, a memory and a message, and `src/noderaSettings.js` has the settings. Nodera never calls this app.
+
+Every few seconds there is one call, `POST /api/v1/crew/sync` with the key as a bearer token. It carries:
+
+| Field | Contents |
+| --- | --- |
+| `agents` | The agents that Nodera may use, the suggested one first, with what each has left and until when it rests |
+| `places` | The projects here, only when they changed |
+| `work` | Every message that isn't settled, with its `state`: `queued`, `waiting`, `working`, `done`, `failed` or `stopped` |
+
+The answer has `orders` (messages that Subcrew didn't name yet), `stop` (messages to end), `settled` (ends that Nodera has) and `seconds` until the next call. Changes of a run bring the next call forward.
+
+Calls and answers can get lost or come twice, so each side repeats what the other hasn't named:
+
+1. An order is written to `nodera_work` before anything else, and its ID can be there only once.
+2. The message is sent with that ID as `started_by_id`. After a crash between sending it and writing down the ticket, `sentBefore` finds it in the queue or among the runs instead of sending it again.
+3. The end stays in `nodera_work` and is reported until Nodera settles it.
+
+`nodera_chats` keeps the chat of each item and `nodera_projects` the project for each pair of Nodera project and agent. Backups leave all three out. Failed calls wait longer each time, up to a minute. A command on the server can connect Nodera, so the app looks for a key every five seconds.
+
+The key is in `nodera.key` beside the other key files. It goes to the saved address only, and redirects aren't followed. See `test/nodera.test.js`, whose stand-in for Nodera loses answers and repeats orders.

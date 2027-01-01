@@ -482,6 +482,7 @@ const writeTiming = db.prepare(`UPDATE runs SET agent_started_at = ?, agent_ende
 const writeOutcome = db.prepare(`UPDATE runs SET input_tokens = ?, output_tokens = ?, reasoning_tokens = ?, cached_tokens = ?,
   end_reason = ? WHERE id = ?`);
 const writeSessionUsage = db.prepare('UPDATE projects SET session_usage_json = ? WHERE id = ?');
+const writeRunUsage = db.prepare('UPDATE runs SET session_usage_json = ? WHERE id = ?');
 
 /** How long the message that started a run waited in the queue, without the time it was held (null: not queued). */
 function queueWait(runId) {
@@ -545,7 +546,9 @@ export function finishRunActivity(runId, { steps = NO_STEPS, startedMs, projectI
       saveTiming(runId, t);
       writeOutcome.run(u.input ?? null, u.output ?? null, u.reasoning ?? null, u.cached ?? null, endReason, runId);
       if (keepSession && projectId != null && f.sessionUsage !== undefined) {
-        writeSessionUsage.run(f.sessionUsage ? JSON.stringify(f.sessionUsage) : null, projectId);
+        const counters = f.sessionUsage ? JSON.stringify(f.sessionUsage) : null;
+        writeSessionUsage.run(counters, projectId);
+        writeRunUsage.run(counters, runId);
       }
     });
   });
