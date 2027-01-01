@@ -53,7 +53,7 @@ before(async () => {
   fs.mkdirSync(data);
   fs.writeFileSync(path.join(data, 'github-token.key'), 'github_pat_made_up_for_this_test_only');
   nodera = await fakeNodera();
-  app = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${49200 + Math.floor(Math.random() * 700)}`], {
+  app = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${43000 + Math.floor(Math.random() * 6000)}`], {
     env: {
       ...process.env, RUNNER_DATA_DIR: data, RUNNER_PROJECTS_DIR: path.join(tmp, 'projects'), RUNNER_SERVER: '', RUNNER_LAUNCHER: '',
       RUNNER_GITHUB_API: `http://127.0.0.1:${github.address().port}`, RUNNER_GITHUB_GIT: new URL(`file://${path.join(tmp, 'remotes')}`).href,

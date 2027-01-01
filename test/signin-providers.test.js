@@ -38,7 +38,7 @@ async function startServer(name, extraEnv = {}) {
   const dir = path.join(tmp, name);
   fs.mkdirSync(dir, { recursive: true });
   for (let attempt = 0; attempt < 4; attempt++) {
-    const port = 30000 + Math.floor(Math.random() * 25000);
+    const port = 30000 + Math.floor(Math.random() * 19000);
     const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], {
       env: {
         ...process.env,

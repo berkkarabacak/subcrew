@@ -767,6 +767,25 @@ test('create_project uses a saved level and accepts model and effort overrides',
   }
 });
 
+test('create_project gives an agent named without a model the model the owner chose for it', async () => {
+  const save = (task_levels) => call(desktop, 'PUT', '/api/settings', { ...LOCAL, body: { task_levels } });
+  const level = { agent: 'codex', model: 'gpt-5.5', effort: '', backup: 'kimi' };
+  assert.equal((await save({ ...DEFAULT_TASK_LEVELS, medium: level })).status, 200);
+  const modelOf = async (input) => {
+    const made = await tool('create_project', { name: 'Temporary model project', brief: 'Check the model of this new project.', ...input });
+    const { model } = (await call(desktop, 'GET', `/api/projects/${made.id}`, LOCAL)).json;
+    await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
+    return [made.model, model || undefined];
+  };
+  try {
+    assert.deepEqual(await modelOf({ agent: 'codex' }), ['gpt-5.5', 'gpt-5.5']);
+    assert.equal((await modelOf({ agent: 'codex', model: 'gpt-5.6-sol' }))[1], 'gpt-5.6-sol', 'a named model wins');
+    assert.deepEqual(await modelOf({ agent: 'kimi' }), [undefined, undefined], 'no choice for this agent: its default');
+  } finally {
+    await save(DEFAULT_TASK_LEVELS);
+  }
+});
+
 test('create_project uses the ready backup and explains when neither agent is ready', async () => {
   const accounts = new DatabaseSync(path.join(desktop.dir, 'data', 'app.db'));
   const rest = accounts.prepare("UPDATE agent_accounts SET rest_until = ? WHERE agent = 'codex' AND is_main = 1");
