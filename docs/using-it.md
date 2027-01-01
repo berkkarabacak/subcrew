@@ -52,6 +52,8 @@ Open **Usage** for sessions, time, costs and tokens. **By agent** and **Latest s
 
 **Settings → Runs and limits → Save tokens** starts on. It shortens long tool results or reduces older chat history for [supported agents](agents.md#limits-and-costs). Turn it off to use their usual limits from the next session. All agents are asked to search first, keep output short and run focused tests before one final full suite.
 
+Next to it, **Fresh start after a long break** (owners only, on by default, carried over in backups) starts a fresh Kimi or ChatGPT session in the same chat when a saved session is continued after over 30 minutes (Kimi) or 2 hours (ChatGPT) with over 120,000 context tokens. The agent gets its memory and recent messages, a quiet line in the chat explains the start, and Undo and restore points work as usual.
+
 ## Everyday work
 
 The sidebar lists projects with their newest conversations first. A blue dot marks active work. A red dot signals that something needs attention. **New chat** starts a fresh conversation.

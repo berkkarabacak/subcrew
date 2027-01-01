@@ -209,6 +209,49 @@ export async function readCodexSessionRateLimits(home, threadId, { timeoutMs = S
   }
 }
 
+/**
+ * Total input tokens (new + cached: Codex's input_tokens already includes cached_input_tokens) of the session's last
+ * model call in the text of a Codex session file: `info.last_token_usage.input_tokens` of the last `token_count` entry
+ * that carries it. A token_count with info null (rate limits only) or a cut line is skipped. Or null.
+ */
+export function codexContextTokensOfText(text) {
+  const lines = String(text).split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"token_count"')) continue;
+    try {
+      const entry = JSON.parse(lines[i]);
+      const payload = entry?.payload?.type === 'token_count' ? entry.payload : entry?.type === 'token_count' ? entry : null;
+      const value = payload?.info?.last_token_usage?.input_tokens;
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Math.round(value);
+    } catch {
+      /* a cut or broken line: look further up */
+    }
+  }
+  return null;
+}
+
+/**
+ * The context size (total input of the last model call) of Codex thread `threadId` at the end of a run, from its last
+ * rollout file's end. Never throws: any problem (missing file, bad id, read error, timeout) gives null.
+ */
+export async function readCodexContextTokens(home, threadId, { timeoutMs = SESSION_READ_TIMEOUT_MS } = {}) {
+  const controller = new AbortController();
+  const read = async () => {
+    const file = codexSessionFile(home, threadId);
+    if (!file) return null;
+    const stat = await fs.promises.stat(file);
+    const text = file.endsWith('.zst') ? await zstTail(file, stat.size, controller.signal) : await fileTail(file, stat.size);
+    return text == null ? null : codexContextTokensOfText(text);
+  };
+  try {
+    return await withTimeout(read(), timeoutMs);
+  } catch {
+    return null;
+  } finally {
+    controller.abort();
+  }
+}
+
 /** `promise`, or null once `ms` have passed (the timer never keeps the app running). */
 export function withTimeout(promise, ms) {
   let timer;

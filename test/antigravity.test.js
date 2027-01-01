@@ -22,6 +22,7 @@ Object.assign(process.env, {
   RUNNER_DATA_DIR: data,
   RUNNER_PROJECTS_DIR: path.join(tmp, 'projects'),
   RUNNER_ANTIGRAVITY_HOME: home,
+  FAKE_AGY_MAIN_HOME: home,
   RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, fileURLToPath(new URL('./fixtures/fake-agy.mjs', import.meta.url))]),
   FAKE_AGY_STATE: tmp,
   GEMINI_API_KEY: 'fixture-only',

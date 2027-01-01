@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, appVersion } from '../paths.js';
+import { withoutAppSettings } from './agentEnv.js';
 import { SERVER_MODE } from '../serverMode.js';
 import { redact } from '../redact.js';
 import { JsonRpcConnection } from './jsonrpc.js';
@@ -68,7 +69,7 @@ export function openAiCodexHome() {
  */
 export function codexEnv(home, { apiKey = false } = {}) {
   const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
+  for (const [k, v] of Object.entries(withoutAppSettings())) {
     if (/^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL|CODEX_HOME)$/i.test(k)) continue;
     env[k] = v;
   }

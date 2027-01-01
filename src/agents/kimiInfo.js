@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR } from '../paths.js';
+import { withoutAppSettings } from './agentEnv.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import { killTree } from './processes.js';
 import { statusCache } from './statusCache.js';
@@ -93,9 +94,9 @@ export function isAuthError(err) {
 export { killTree };
 
 export function kimiEnv(home) {
-  if (!home) return { ...process.env, KIMI_CODE_NO_AUTO_UPDATE: '1' };
+  if (!home) return { ...withoutAppSettings(), KIMI_CODE_NO_AUTO_UPDATE: '1' };
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  return { ...process.env, KIMI_CODE_HOME: home, KIMI_CODE_NO_AUTO_UPDATE: '1' };
+  return { ...withoutAppSettings(), KIMI_CODE_HOME: home, KIMI_CODE_NO_AUTO_UPDATE: '1' };
 }
 
 export async function initializeKimi(rpc, timeout) {

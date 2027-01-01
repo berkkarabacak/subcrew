@@ -157,7 +157,12 @@ The signed-in browser has a microphone and a text-capable assistant panel on eve
   `detail: true` shows both checks (`stuck_check`); the user can change them, or turn them off, in Settings.
 - **Conversation:** sessions that continue one another, so the agent remembers what was said. Your messages continue
   the project's current conversation; `new_chat: true` starts a fresh one, in which the agent knows the project only
-  from its memory.
+  from its memory. With **Fresh start after a long break** on (Settings → Runs and limits, default on), a Kimi chat
+  continued after over 30 minutes or a ChatGPT chat after over 2 hours, when the last run's last model call took over
+  120,000 context tokens, starts a fresh agent session in the same `conversation_id` (and the same GitHub branch and
+  pull request) with project memory and recent messages plus its last reply. It never applies to other agents, an app
+  restart resume, check follow-ups, reviews or review repairs, or messages handed to a running session. A quiet system
+  line in the chat says why; `session.conversation_id` and other reply fields are unchanged.
 - **Queue:** a project runs one session at a time. A message to a busy agent waits in the queue and is handed over, in
   order, at the agent's next pause. Different projects work at the same time.
 - **Restore points:** before every session the app saves the project folder. `undo` brings back any of the last 5.

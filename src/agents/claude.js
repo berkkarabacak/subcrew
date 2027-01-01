@@ -1,4 +1,5 @@
 // Runs one Claude session through the Claude Agent SDK (API key, pay per use).
+import { withoutAppSettings } from './agentEnv.js';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { AGENT_HOME, appVersion } from '../paths.js';
 import { getSetting } from '../settings.js';
@@ -68,7 +69,7 @@ function promptQueue() {
 
 function agentEnv() {
   const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
+  for (const [k, v] of Object.entries(withoutAppSettings())) {
     if (/^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH|CLAUDE_CONFIG_DIR$|AWS_BEARER_TOKEN_BEDROCK$)/i.test(k)) continue;
     env[k] = v;
   }

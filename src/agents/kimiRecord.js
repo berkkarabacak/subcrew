@@ -43,6 +43,108 @@ export function findKimiRecord(home, sessionId) {
   return null;
 }
 
+const CONTEXT_TAIL = 512 * 1024;
+const INDEX_TAIL = 2 * 1024 * 1024;
+
+/** The last `maxBytes` bytes of regular file `file` as utf8 text (whole file when smaller), or null. Never blocks on FIFOs. */
+function tailText(file, maxBytes) {
+  let fd = null;
+  try {
+    if (!fs.statSync(file).isFile()) return null;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (st.size <= 0) return '';
+    const length = Math.min(st.size, maxBytes);
+    const buffer = Buffer.alloc(length);
+    const read = fs.readSync(fd, buffer, 0, length, st.size - length);
+    return buffer.toString('utf8', 0, read);
+  } catch {
+    return null;
+  } finally {
+    if (fd != null) {
+      try { fs.closeSync(fd); } catch { /* already closed */ }
+    }
+  }
+}
+
+/**
+ * The main agent's `agents/main/wire.jsonl` for session `sessionId`, found through session_index.jsonl's last entry
+ * with this `sessionId` and its `sessionDir`. Never outside `<Kimi home>/sessions` (also after resolving links), and
+ * never a sub-agent's file. Or null.
+ */
+export function kimiContextWireFile(home, sessionId) {
+  try {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    const kimiHome = kimiHomeDir(home);
+    const sessionsRoot = path.join(kimiHome, 'sessions');
+    const indexText = tailText(path.join(kimiHome, 'session_index.jsonl'), INDEX_TAIL);
+    if (indexText == null) return null;
+    const lines = indexText.split('\n');
+    let sessionDir = null;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes(sessionId)) continue;
+      let entry;
+      try {
+        entry = JSON.parse(lines[i]);
+      } catch {
+        continue;
+      }
+      if (entry?.sessionId !== sessionId) continue;
+      if (entry.deleted) return null;
+      if (typeof entry.sessionDir === 'string' && entry.sessionDir.trim()) {
+        sessionDir = entry.sessionDir;
+        break;
+      }
+    }
+    if (!sessionDir) return null;
+    const dir = path.resolve(kimiHome, sessionDir);
+    const file = path.join(dir, 'agents', 'main', 'wire.jsonl');
+    // Compared with links resolved. Not with isInside of ../paths.js: tests load this file before they choose a data folder.
+    const real = path.relative(fs.realpathSync.native(sessionsRoot), fs.realpathSync.native(file));
+    return real.startsWith('..') || path.isAbsolute(real) ? null : file;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Total input of the last model call in Kimi wire.jsonl text: inputOther + inputCacheCreation + inputCacheRead of the
+ * last `context.append_loop_event` with event.type `step.end` and usable event.usage. Or null.
+ */
+export function kimiContextTokensOfText(text) {
+  const lines = String(text).split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"step.end"')) continue;
+    let entry;
+    try {
+      entry = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    if (entry?.type !== 'context.append_loop_event' || entry?.event?.type !== 'step.end' || !mainAgent(entry)) continue;
+    const u = entry.event.usage;
+    if (!u || typeof u !== 'object') continue;
+    if (u.inputOther == null && u.inputCacheCreation == null && u.inputCacheRead == null) continue;
+    const part = (value) => (value == null ? 0 : typeof value === 'number' && Number.isFinite(value) ? value : NaN);
+    const sum = part(u.inputOther) + part(u.inputCacheCreation) + part(u.inputCacheRead);
+    if (Number.isFinite(sum)) return Math.max(0, Math.round(sum));
+  }
+  return null;
+}
+
+/** Context size of Kimi session `sessionId` at its end, read only from the end of its main wire.jsonl. Never throws. */
+export function readKimiContextTokens(home, sessionId) {
+  try {
+    const file = kimiContextWireFile(home, sessionId);
+    if (!file) return null;
+    const text = tailText(file, CONTEXT_TAIL);
+    return text == null ? null : kimiContextTokensOfText(text);
+  } catch {
+    return null;
+  }
+}
+
 /** A turn Kimi started by itself: a "notify" trigger, or an origin other than the user (the app). */
 const ownTurn = (entry) => entry.trigger === 'notify' || (entry.origin?.kind != null && entry.origin.kind !== 'user');
 const mainAgent = (entry) => entry && typeof entry === 'object' && (!entry.agentId || entry.agentId === 'main');

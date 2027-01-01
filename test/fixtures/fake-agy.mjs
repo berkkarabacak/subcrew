@@ -205,7 +205,7 @@ async function handle(method, params) {
     return { stopReason: 'end_turn' };
   }
   // end of stand-in markers
-  if (text.includes('[fake:quota]') && home === process.env.RUNNER_ANTIGRAVITY_HOME) {
+  if (text.includes('[fake:quota]') && home === process.env.FAKE_AGY_MAIN_HOME) {
     throw error(-32603, 'HTTP 429: You have exhausted your quota. Your quota will reset after 2h30m.');
   }
   if (text.includes('[fake:capacity]')) {

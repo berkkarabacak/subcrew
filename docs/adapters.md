@@ -19,6 +19,8 @@ With **Save tokens** enabled, both `exec` and `exec resume` get two integer over
 
 In a dry run with a local Responses endpoint, a 15,001-token command result was shortened on both paths. A simulated 111,111-token input triggered compaction and the next request still contained the sample brief, task and decisions. [Codex limits what it carries forward](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/compact_remote_v2.rs). The run's read-only `agent_memory.current_task` tool can rebuild the current prompt with live memory and recent decisions in short pages. This also covers queued turns and Kimi. The tool expires with the run.
 
+For [fresh starts after a long break](runs.md#fresh-start-after-a-long-break), `readCodexContextTokens` (`src/credits.js`) finds the thread's rollout file through `codexSessionFile` (the account's `CODEX_HOME`), reads its last 512 KB (or the tail of a small `.zst` stream) and takes `info.last_token_usage.input_tokens` from the newest `token_count` entry that has it. `input_tokens` already includes cached input. Entries with `info: null` and broken lines are skipped; any failure returns null.
+
 ## OpenAI API
 
 `src/agents/openai.js` uses that adapter with `apiKey: true`. The separate home is `data/codex-api` or `RUNNER_CODEX_API_HOME`. Saving a key checks `GET /v1/models` before `codex login --with-api-key`. The key travels only on stdin.
@@ -42,6 +44,8 @@ The app caps tool results at 24,000 characters. With **Save tokens**, it starts 
 `src/agents/kimi.js` starts `kimi acp` using Agent Client Protocol over stdio in Never Ask mode. The app supplies memory through a per-session HTTP MCP server at `/mcp/<one-time token>` in `src/mcpHttp.js`. This preserves Claude’s tool names such as `mcp__agent_memory__memory` without writing to Kimi’s config or the project.
 
 `session/load` resumes work and `session/cancel` stops it. With **Save tokens**, the runner sets [`KIMI_LOOP_COMPACTION_TRIGGER_RATIO`](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html) to `0.6` for the process. Kimi reports a normal end at its own step limit. The app disables that limit with `KIMI_LOOP_MAX_STEPS_PER_TURN=0`, counts tool calls and cancels at its own limit. Kimi can start another turn after a background task. The runner waits for ten quiet seconds with no active tool before finishing. See `test/fixtures/fake-kimi.mjs`.
+
+For [fresh starts after a long break](runs.md#fresh-start-after-a-long-break), `readKimiContextTokens` (`src/agents/kimiRecord.js`) looks up `sessionId` in `<Kimi home>/session_index.jsonl` (last matching line; `deleted` entries give null) and takes its `sessionDir`, which must stay inside `<Kimi home>/sessions` after resolving `..` and symlinks. It reads only the last 512 KB of that session's `agents/main/wire.jsonl` (never another agent's file) and sums `inputOther + inputCacheCreation + inputCacheRead` of the last `step.end` loop event with usage — the next model call after a compaction. Any problem returns null.
 
 ## Antigravity and subscription sign-in
 

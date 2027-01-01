@@ -50,6 +50,7 @@ export const SETTINGS_PAGES = {
       row('time-limit', 'Time limit', 'Maximum minutes per run. 0 means no limit.', { keywords: 'duration timeout' }),
       row('check-time-limit', 'Check time limit', 'Maximum minutes for the project’s check command after a session.', { keywords: 'tests timeout' }),
       row('save-tokens', 'Save tokens', 'ChatGPT and OpenAI API shorten long tool results and summarize long chats sooner. Kimi summarizes sooner and OpenRouter drops older tool output sooner.', { keywords: 'codex context compaction usage' }),
+      row('fresh-after-break', 'Fresh start after a long break', 'Starts a fresh Kimi or ChatGPT session in the same chat after a long break when the context is large, to save tokens.', { keywords: 'long break fresh session cache context save tokens kimi chatgpt' }),
       row('stuck-minutes', 'Minutes without any sign of work', 'Stop a run that goes quiet for this long. 0 turns the check off.', { keywords: 'stuck idle hang' }),
       row('loop-repeats', 'Same step this many times in a row', 'Stop a run repeating the same step with the same result. 0 turns the check off.', { keywords: 'stuck loop repeats' }),
       row('restore-size', 'Restore point size limit', 'Folders above this size are skipped when the app makes ZIP restore points.', { keywords: 'backup size limit MB' }),

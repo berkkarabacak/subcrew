@@ -38,6 +38,7 @@ export const DEFAULTS = {
   task_levels: JSON.stringify(DEFAULT_TASK_LEVELS),
   default_turn_limit: 50,
   save_tokens: true,
+  fresh_after_break: true,
   default_budget_usd: 5,
   default_max_minutes: 60,
   check_timeout_minutes: 30,
@@ -101,7 +102,7 @@ export const DEFAULTS = {
   mail_last_attempt: '',
 };
 
-const BOOLEAN = new Set(['save_tokens', 'picture_jobs', 'picture_flow', 'picture_flow_rights', 'picture_api', 'start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
+const BOOLEAN = new Set(['save_tokens', 'fresh_after_break', 'picture_jobs', 'picture_flow', 'picture_flow_rights', 'picture_api', 'start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
 // Sign-in and email settings are sent only to an owner, by their own route (GET /api/settings/sign-in): not to a Member or
 // a guest with the other settings.
 export const SIGN_IN_SETTINGS = ['github_client_id', 'github_client_secret', 'github_signin', 'google_client_id', 'google_client_secret', 'google_signin',

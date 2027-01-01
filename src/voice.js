@@ -29,6 +29,7 @@ const cleanObject = (value) => value && typeof value === 'object' && !Array.isAr
 const SETTING_ROWS = {
   claude_default_choice: ['claude', 'default-model'], default_turn_limit: ['limits', 'step-limit'],
   save_tokens: ['limits', 'save-tokens'],
+  fresh_after_break: ['limits', 'fresh-after-break'],
   default_budget_usd: ['claude', 'run-budget'], default_max_minutes: ['limits', 'time-limit'],
   monthly_cap_usd: ['claude', 'monthly-cap'], openrouter_monthly_cap_usd: ['openrouter', 'monthly-cap'],
   openrouter_default_budget_usd: ['openrouter', 'run-budget'], openai_monthly_cap_usd: ['openai', 'monthly-cap'],
