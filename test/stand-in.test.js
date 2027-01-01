@@ -1064,7 +1064,10 @@ test('the watcher writes agent-level outages; a restart neither loses nor repeat
   let report = await look(T);
   assert.deepEqual(events(), [...watching, kimiOut, capRows[0], ...back], 'nothing changed: nothing written');
   assert.deepEqual(report.get('kimi'), { agent: 'kimi', out_hours: 3, times_out: 1, out_hours_by_reason: { usage: 3 } }, 'out until its rest ended');
-  assert.deepEqual(report.get('claude'), { agent: 'claude', out_hours: 2, times_out: 1, out_hours_by_reason: { cap: 2 } });
+  // A cap ends with its month: in the first hours of a month the outage is shorter than the two hours between the looks.
+  const monthStart = new Date(new Date(T).getFullYear(), new Date(T).getMonth(), 1).getTime();
+  const capHours = monthStart > T - 3 * HOUR ? Math.min(2, Math.round((monthStart - (T - 3 * HOUR)) / HOUR * 100) / 100) : 2;
+  assert.deepEqual(report.get('claude'), { agent: 'claude', out_hours: capHours, times_out: 1, out_hours_by_reason: { cap: capHours } });
   assert.deepEqual(report.get('codex'), { agent: 'codex', out_hours: 0, times_out: 0 });
 
   // A second Kimi account added afterwards does not make the outage vanish.
