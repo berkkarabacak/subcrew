@@ -27,7 +27,7 @@ import { listConversations, conversationRuns, conversationTitle } from './conver
 import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath, parseProgress } from './memory.js';
 import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
-import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
+import { LEVELS, getTaskLevels, knownModels, resolveLevel } from './taskLevels.js';
 // feat/agent-credits: create_project with agent "suggested".
 import { paidOptionsText, topSuggestion } from './credits.js';
 import { MAX_EFFORT_ID_LENGTH, taskDefaultEffort, taskDefaultModel, taskAgent, validEffortId, validTaskEffort } from '../public/js/taskLevels.js';
@@ -69,6 +69,7 @@ const LIST_LIMIT = 500;
 
 // Clients cut a server's instructions: Claude Code at 4096 characters, the Claude desktop app near 2048. So everything
 // an agent needs to hand over one job safely comes before "More:", and tests keep both parts under those sizes.
+// Claude Code may not show a claude.ai connector's instructions at all: the tool descriptions repeat the key rules.
 export const INSTRUCTIONS = `Subcrew (also called Agent Runner) hands coding work to other AI agents, which saves your own tokens. Subscriptions: Kimi ("kimi"), ChatGPT ("codex"), Antigravity ("antigravity"). Paid per use: OpenAI API ("openai"), Claude ("claude"), OpenRouter ("openrouter"). Their work uses the app's accounts. A project is a folder one agent works in, with a memory.
 
 Give it work:
@@ -875,7 +876,7 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'create_project',
-    'Creates a project. Give a level to use the agent the owner chose for it; give agent only when the user names one. Describe what should be built in the brief. The agent reads it at the start of every session and works when asked, or on its schedule if enabled.',
+    'Creates a project. Give a level to use the agent the owner chose for it; give agent only when the user names one, and a paid agent (openai, claude, openrouter) only when the user agrees. Start the name with your app’s name. Describe what should be built in the brief. The agent reads it at the start of every session and works when asked, or on its schedule if enabled.',
     {
       name: z.string().min(1).max(80).describe('A short name, for example "Invoice tool"'),
       agent: z
@@ -895,7 +896,7 @@ function buildServer(helpers, viewOnly) {
         .describe(SERVER_MODE ? 'Not used in the web version: the app chooses the folder' : "A full path for the project's folder (default: a new folder in the app's projects folder)"),
       schedule: scheduleField.optional(),
       schedule_on: z.boolean().optional().describe('Let the agent also work by itself on the schedule (default false)'),
-      model: z.string().optional().describe('A model ID from status. Overrides the model chosen by the level.'),
+      model: z.string().optional().describe('A model ID from status. Left out: the model the owner chose for that level or agent. Give one only when the user asks for it.'),
       effort: z
         .string().min(1).max(MAX_EFFORT_ID_LENGTH).refine(validEffortId)
         .optional()
@@ -930,6 +931,14 @@ function buildServer(helpers, viewOnly) {
         effort ??= choice.effort;
         if (!validTaskEffort(agent, effort)) throw new Error(`${taskAgent(agent).label} does not offer that thinking effort.`);
       }
+      // An agent named without a model gets the model the owner chose for it in a task level, while it still exists.
+      let ownerModel;
+      if (!choice && !model) {
+        const { medium, hard, easy } = getTaskLevels();
+        ownerModel = [medium, hard, easy].find((entry) => entry.agent === agent && entry.model)?.model;
+        if (ownerModel && (await knownModels(agent))?.includes(ownerModel) === false) ownerModel = undefined;
+        model = ownerModel ?? model;
+      }
       const hint = repo && !force_new ? reuseHint(repo, agent, base) : undefined;
       if (hint && force_new === false) return { created: false, hint };
       const handover = handoverFrom(from);
@@ -958,7 +967,7 @@ function buildServer(helpers, viewOnly) {
         id: created.id,
         name: created.name,
         agent: created.agent,
-        model: !level && ['openrouter', 'openai'].includes(created.agent) ? created.model : undefined,
+        model: ownerModel || (!level && ['openrouter', 'openai'].includes(created.agent)) ? created.model : undefined,
         folder: created.folder,
         github_repo: created.github_repo ?? undefined,
         github_base: created.github_base ?? undefined,
@@ -1043,7 +1052,7 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'send_message',
-    "Sends a message to a project's agent (a task, an answer to its question, a follow-up) and waits for its reply. It continues the project's current conversation unless new_chat is true. If the agent is busy, the message waits in its queue and is handed over in order. If the reply is not there within wait_seconds, you get a ticket for wait_for_reply.",
+    "Sends a message to a project's agent (a task, an answer to its question, a follow-up) and waits for its reply. Send the whole job in one message to one agent: it sees nothing of your conversation, so give paths, requirements, exact errors, what done means and which tests to run. Never send a message again after an error or a timeout: use wait_for_reply. It continues the project's current conversation unless new_chat is true. If the agent is busy, the message waits in its queue and is handed over in order. If the reply is not there within wait_seconds, you get a ticket for wait_for_reply.",
     { ...messageFields, wait_seconds: waitField, detail: replyDetail },
     async ({ project, wait_seconds, detail, ...message }, extra) => {
       const t = await sendMessageTicket(resolveProject(project), message, helpers);
