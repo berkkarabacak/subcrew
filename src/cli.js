@@ -5,6 +5,8 @@
 // Both set the main owner's password and sign everybody out. The running app reads the password from the shared database.
 //   docker exec agent-runner node src/cli.js people                lists accounts, never password hashes
 //   docker exec agent-runner node src/cli.js make-owner <email>    makes an existing account an owner
+//   docker exec -i agent-runner node src/cli.js connect-nodera <address>   connects the Nodera at this address. It reads
+//                                                               the key that Nodera made for it from standard input
 //   docker exec agent-runner node src/cli.js busy               how many agent sessions are working right now, plus 1
 //                                                               while a backup is restored
 import { getSetting, pauseNewWork, resumeNewWork } from './settings.js';
@@ -89,6 +91,12 @@ async function main() {
     console.log(`${email} is now an owner.`);
     return 0;
   }
+  if (command === 'connect-nodera') {
+    const { connectNodera } = await import('./noderaSettings.js');
+    connectNodera(process.argv[3], process.stdin.isTTY ? await askHidden('The key from Nodera: ') : await readStdin());
+    console.log(`Connected with ${getSetting('nodera_url')}. The running app starts to ask it for work within a few seconds.`);
+    return 0;
+  }
   if (command === 'pause-new-work' || command === 'resume-new-work') {
     if (command === 'pause-new-work') pauseNewWork(Date.now(), Number(process.argv[3]));
     else resumeNewWork();
@@ -112,7 +120,7 @@ async function main() {
     console.log(count + (liveProcess(RESTORE_MARK) ? 1 : 0));
     return 0;
   }
-  console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | busy | pause-new-work | resume-new-work | alert-failure release|update <id> | agent-check [--changed] [agent ...]');
+  console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | connect-nodera <address> | busy | pause-new-work | resume-new-work | alert-failure release|update <id> | agent-check [--changed] [agent ...]');
   return command ? 1 : 0;
 }
 

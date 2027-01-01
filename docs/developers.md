@@ -8,7 +8,7 @@ Run `npm test`. For the full Linux browser checks, first run `npm ci --prefix fl
 
 ## Find the code
 
-- [Chat, scheduling and activity](runs.md)
+- [Chat, scheduling, activity and work from Nodera](runs.md)
 - [Agent adapters and voice](adapters.md)
 - [Server accounts, MCP and backups](server-internals.md)
 

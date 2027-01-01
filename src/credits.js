@@ -575,7 +575,8 @@ export async function loadCredits(now = Date.now()) {
 
 // ---------- Suggestions ----------
 
-function leftPhrase(credit, now) {
+/** "80% left", or how sure that is. Null when it is not known. */
+export function leftPhrase(credit, now = Date.now()) {
   if (credit.left_percent == null) return null;
   if (credit.confidence === 'estimate') return `about ${Math.round(credit.left_percent / 5) * 5}% left (estimate)`;
   if (credit.confidence === 'reported') return `${Math.round(credit.left_percent)}% left (${ageWords(credit.updated_at, now) ?? 'reported'})`;
@@ -683,19 +684,25 @@ export function levelSuggestions({ levels = getTaskLevels(), credits, problems, 
   return { byLevel, notSuggested };
 }
 
-/**
- * create_project with agent "suggested": the top suggestion for `level` now, { agent, model, effort, why, status,
- * credit }, or { agent: null, not_suggested } when no agent qualifies.
- */
 /** The paid agents a caller may choose instead: "claude (no monthly cap), openrouter ($8.50 left)". */
 export function paidOptionsText(options = []) {
   return options.map((option) => `${option.agent} (${option.left_usd == null ? 'no monthly cap' : `$${Number(option.left_usd).toFixed(2)} left`})`).join(', ');
 }
 
-export async function topSuggestion(level, { allowPaid = false, now = Date.now() } = {}) {
+/** Every agent as it is now: its status, what it has left, why it cannot work, and the order for `level`'s work. */
+export async function agentsNow(level, now = Date.now()) {
   const info = Object.fromEntries(await Promise.all(STAND_IN_AGENTS.map(async (agent) => [agent, await loadAgent(agent).catch(() => null)])));
   const credits = await loadCredits(now);
-  const ranked = rankAgents({ level, credits, problems: agentProblems(info, now), now });
+  const problems = agentProblems(info, now);
+  return { info, credits, problems, ...rankAgents({ level, credits, problems, now }) };
+}
+
+/**
+ * create_project with agent "suggested": the top suggestion for `level` now, { agent, model, effort, why, status,
+ * credit }, or { agent: null, not_suggested } when no agent qualifies.
+ */
+export async function topSuggestion(level, { allowPaid = false, now = Date.now() } = {}) {
+  const { info, credits, ...ranked } = await agentsNow(level, now);
   // A paid agent only when the caller allows it: the subscriptions cost nothing per use.
   const top = ranked.suggested_order.find((entry) => allowPaid || !PAID_AGENTS.includes(entry.agent));
   const paidOptions = ranked.suggested_order.filter((entry) => PAID_AGENTS.includes(entry.agent)).map(({ agent, left_usd, why }) => ({ agent, left_usd, why }));

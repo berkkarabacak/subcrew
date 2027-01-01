@@ -100,15 +100,20 @@ export const DEFAULTS = {
   smtp_from: '',
   mail_on: false,
   mail_last_attempt: '',
+  // Settings → Nodera (src/nodera.js): where it is, the key that it made for this app, and whether its work may go to
+  // the agents that cost money per use.
+  nodera_url: '',
+  nodera_key: '',
+  nodera_paid_agents: false,
 };
 
-const BOOLEAN = new Set(['save_tokens', 'fresh_after_break', 'picture_jobs', 'picture_flow', 'picture_flow_rights', 'picture_api', 'start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
+const BOOLEAN = new Set(['save_tokens', 'fresh_after_break', 'picture_jobs', 'picture_flow', 'picture_flow_rights', 'picture_api', 'start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on', 'nodera_paid_agents']);
 // Sign-in and email settings are sent only to an owner, by their own route (GET /api/settings/sign-in): not to a Member or
 // a guest with the other settings.
 export const SIGN_IN_SETTINGS = ['github_client_id', 'github_client_secret', 'github_signin', 'google_client_id', 'google_client_secret', 'google_signin',
   'smtp_host', 'smtp_port', 'smtp_user', 'smtp_password', 'smtp_from', 'mail_on', 'mail_last_attempt'];
 const PRIVATE = new Set(['vapid_key', 'api_key', 'github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash',
-  ...SIGN_IN_SETTINGS]);
+  ...SIGN_IN_SETTINGS, 'nodera_url', 'nodera_key', 'nodera_paid_agents']);
 
 // Kept apart from SQLite so it stays out of the app's daily database backups too.
 const keyFiles = new Map([
@@ -119,8 +124,12 @@ const keyFiles = new Map([
   ['github_client_secret', path.join(DATA_DIR, 'github-client-secret.key')],
   ['google_client_secret', path.join(DATA_DIR, 'google-client-secret.key')],
   ['smtp_password', path.join(DATA_DIR, 'smtp-password.key')],
+  ['nodera_key', path.join(DATA_DIR, 'nodera.key')],
 ]);
-const keys = new Map([...keyFiles].map(([key, file]) => [key, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '']));
+const readKey = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+const keys = new Map([...keyFiles].map(([key, file]) => [key, readKey(file)]));
+/** Reads a key file again: a command on the server (src/cli.js) writes it from another process. */
+export const rereadKey = (key) => keys.set(key, readKey(keyFiles.get(key))).get(key);
 
 const getStmt = db.prepare('SELECT value FROM settings WHERE key = ?');
 const setStmt = db.prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');

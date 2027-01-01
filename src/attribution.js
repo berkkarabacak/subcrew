@@ -3,7 +3,7 @@
 export const COMPUTER_ATTRIBUTION = Object.freeze({ kind: 'computer', name: 'This computer', id: null });
 export const SCHEDULE_ATTRIBUTION = Object.freeze({ kind: 'schedule', name: 'Schedule', id: null });
 
-const KINDS = new Set(['web', 'mcp', 'schedule', 'computer']);
+const KINDS = new Set(['web', 'mcp', 'nodera', 'schedule', 'computer']);
 
 /** A short browser and operating-system name, without keeping a full user agent on every run. */
 export function browserLabel(userAgent) {
