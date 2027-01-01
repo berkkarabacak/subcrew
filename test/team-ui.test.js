@@ -954,3 +954,9 @@ test('teamReportLinksHtml renders report lines only in Master chat for real enve
   assert.equal((html.match(/class="team-report-line"/g) ?? []).length, 1);
   assert.ok(html.includes('Report from Lamp: finished, tests passed'));
 });
+
+test('the message box of Master speaks of Master, other projects of their agent', () => {
+  const box = (is_master) => composerHtml({ id: 1, agent: 'kimi', is_master, limits: {} }, true);
+  assert.match(box(true), /placeholder="Tell Master what to do…" aria-label="Message for Master"/);
+  assert.match(box(false), /placeholder="Tell Kimi what to do…" aria-label="Message for Kimi"/);
+});

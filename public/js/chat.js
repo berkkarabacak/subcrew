@@ -152,7 +152,7 @@ export async function focusChatRun(runId, logId, stale) {
 }
 
 function introHtml(project) {
-  const label = agentLabel(project.agent);
+  const label = project.is_master ? 'Master' : agentLabel(project.agent);
   return `<div class="chat-intro">
       <div class="intro-mark">${agentAvatar(project.agent, 26)}</div>
       <h1>What should ${label} do?</h1>
@@ -217,7 +217,7 @@ function sessionSummary(project) {
 }
 
 export function composerHtml(project, isNew) {
-  const label = agentLabel(project.agent);
+  const label = project.is_master ? 'Master' : agentLabel(project.agent);
   return `<div class="composer-wrap">
       ${project.is_master ? teamBarHtml() : ''}
       <div class="queue" id="queue" hidden></div>
@@ -837,7 +837,7 @@ function renderComposerState() {
   if (!view?.writable) return;
   const input = $('#composer-input', view.el);
   if (!input) return;
-  const label = agentLabel(activeTurn()?.run.agent ?? view.project.agent);
+  const label = view.project.is_master ? 'Master' : agentLabel(activeTurn()?.run.agent ?? view.project.agent);
   const busy = Boolean(view.project.active_run_id);
   const isNew = view.conversationId === 'new';
   input.placeholder = busy ? `${label} is working. Add a message to the queue…` : isNew ? `Tell ${label} what to do…` : `Reply to ${label}…`;

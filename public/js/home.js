@@ -239,8 +239,9 @@ export function mountHome(view, { loadAgents, onDelete, onMasterCreated } = {}) 
     const fact = state.agentsAvailability?.[project.agent];
     const agent = (fact && !fact.available && fact.takes_new_work_instead) || project.agent;
     const label = agentLabel(agent);
+    const who = project.is_master ? 'Master' : label;
     put($('#home-agent', view), `<span class="composer-agent">${agentAvatar(agent, 16)}</span><span>${esc(label)}</span>`);
-    $('#home-message', view).placeholder = project.active_run_id ? `${label} is working there. Your message waits for its turn…` : `Tell ${label} what to do…`;
+    $('#home-message', view).placeholder = project.active_run_id ? `${who} is working there. Your message waits for its turn…` : `Tell ${who} what to do…`;
   }
 
   function drawPart(id, rows, time, more = '') {
